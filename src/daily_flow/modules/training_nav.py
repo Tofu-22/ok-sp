@@ -14,7 +14,7 @@ def navigation_scene(frame, task, features, hit):
                 and frame[225:255, 540:600, :3].mean() < 55):
             return Scene('roam', point)
         return Scene()
-    if not (hit('menu_anchor',250,255,475,355,.84) or hit('hud_h',310,25,365,88,.84)):
+    if not (hit('menu_anchor',250,255,475,355,.84) or hit('hud_h',310,25,365,88,.75)):
         return Scene()
     current = read_pc(frame, task, features, 'roam')
     if current.page == HOME:

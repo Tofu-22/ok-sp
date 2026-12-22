@@ -768,3 +768,55 @@ class TrainingRunTest(unittest.TestCase):
         plan = tr.estimate({tr.ALLOW: False, tr.RATE: tr.DOUBLE})
         self.assertIn('未授权', plan.reason)
         self.assertNotIn('最多', plan.text())
+
+    def test_payout_ocr_fallback_when_templates_miss(self):
+        import numpy as np
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        frame[746:780, 1028:1070, :3] = 220
+        frame[472:483, 1309:1320, :3] = 160
+        points = {
+            'training_payout': (543, 291),
+            'training_confirm': (1132, 762),
+            'training_selected': (1314, 477),
+            'training_clear1': (1314, 611),
+        }
+
+        def hit(name, x, y, r, b, threshold=.90):
+            p = points.get(name)
+            return p if p and x <= p[0] <= r and y <= p[1] <= b else None
+
+        def fake_read(task, fr, roi):
+            texts = {
+                (673, 439, 963, 521): '消耗x30获取奖励',
+                (669, 567, 1004, 669): '消耗x60获取2倍奖励',
+                (761, 451, 941, 508): 'x30获取奖励',
+                (763, 585, 1013, 640): 'x60获取2倍奖励',
+            }
+            return [SimpleNamespace(text=texts[roi])] if roi in texts else []
+
+        with patch.object(tr, '_read', side_effect=fake_read), \
+                patch.object(tr, '_balance', return_value=69), \
+                patch.object(tr, 'read_region_words', return_value=('可消耗精力领取对应奖励,请确认是否领取',)):
+            scene = tr.recognize(frame, SimpleNamespace(ocr=Mock()), hit, in_run=True)
+        self.assertEqual(scene.page, 'single')
+        self.assertEqual(scene.energy, 69)
+        self.assertEqual(scene.point, (1132, 762))
+        self.assertEqual(scene.alternate, (1314, 611))
+
+    def test_timed_objective_ocr_boundary_and_hotel_guard(self):
+        import numpy as np
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        task = SimpleNamespace(ocr=Mock(), config={})
+        for text, expected in (('击败所有敌人:0/10', True), ('×击败所有敌人：10/10', True),
+                               ('击败所有敌人:0/10测试', False), ('前往目标地点', False)):
+            with self.subTest(text=text), \
+                    patch('src.daily_flow.ocr.read_region_words', return_value=(text,)):
+                self.assertIs(tr.combat._timed_objective_ocr(frame, task), expected)
+        player = tr.combat.Player(timed_only=True)
+
+        def hit(name, *args, **kwargs):
+            return (914, 176) if name == 'combat_clock' else None
+
+        with patch('src.daily_flow.ocr.read_region_words') as read_ocr:
+            self.assertEqual(player.step(frame, task, hit)['page'], 'unknown')
+            read_ocr.assert_not_called()

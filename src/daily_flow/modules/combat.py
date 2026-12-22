@@ -153,10 +153,22 @@ def _timed_objective(hit):
             or hit('combat_objective_light', 54, 235, 275, 308, threshold=.78))
 
 
-def training_visible(frame, hit):
+def _timed_objective_ocr(frame, task):
+    if frame is None or not callable(getattr(task, 'ocr', None)):
+        return False
+    from re import fullmatch
+    from src.daily_flow.ocr import read_region_words
+    try:
+        words = read_region_words(frame, task, 74, 235, 330, 308)
+    except (RuntimeError, AttributeError):
+        return False
+    return fullmatch(r'[^0-9\u4e00-\u9fff]*击败所有敌人[:：]?[0-9]{1,2}/[0-9]{1,2}[^0-9\u4e00-\u9fff]*', ''.join(words)) is not None
+
+
+def training_visible(frame, hit, task=None):
     """历练入口和战斗循环共享同一套限时目标条件。"""
     return bool(hit('combat_clock', 870, 140, 999, 214, threshold=.74)
-                and _timed_objective(hit)
+                and (_timed_objective(hit) or _timed_objective_ocr(frame, task))
                 and hit('combat_e_key', 1740, 870, 1855, 928, threshold=.71))
 
 
@@ -200,7 +212,8 @@ class Player:
         if timed:
             if not (_timed_objective(hit)
                     or find('boss', 54, 235, 275, 308, .80)
-                    or (self.extra_objective and self.extra_objective(frame))):
+                    or (self.extra_objective and self.extra_objective(frame))
+                    or (not self.timed_only and _timed_objective_ocr(frame, task))):
                 return unknown
         else:
             if self.timed_only or getattr(task, 'config', {}).get(SINGLE) is not True:
@@ -223,7 +236,7 @@ class Player:
             return find(name, x+dx, y+dy, min(1920, r+dx), b+dy, threshold)
 
         # 同步平移的两种 HUD 布局。右侧说明只能证明所处场景。
-        lock_hint = right('lock_hint', (1780, 528, 1859, 571), .76)
+        lock_hint = right('lock_hint', (1780, 528, 1859, 571), .70)
         config = getattr(task, 'config', {})
         center = config.get(OPTIONAL['parry']) is True and center_parry(hit)
         if self.timed_only:

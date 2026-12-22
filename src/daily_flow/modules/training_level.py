@@ -16,15 +16,15 @@ def _read_row(frame, hit, y):
     def mark(name, left, right, margin, threshold):
         return hit('training_level_'+name, left, y-margin, right, y+margin, threshold=threshold)
 
-    tier = mark('tier', 184, 271, 22, .80)
+    tier = mark('tier', 184, 271, 22, .70)
     inverse = not tier and mark('tier_inverse', 184, 271, 22, .87)
     if not (tier or inverse) or abs((tier or inverse)[1]-y) > 5:
         return None
     selected = mark('selected', 12, 68, 36, .86)
-    row = mark('row', 21, 64, 36, .87)
+    row = mark('row', 21, 64, 36, .85)
     if not selected and not row:
         # 选中标记的花瓣会旋转。金边位置固定，但序号周围仍须有完整可见的花饰。
-        edge = mark('edge', 12, 52, 36, .88)
+        edge = mark('edge', 12, 52, 36, .84)
         flower = frame[y-19:y+20, 44:98, :3].min(axis=2)
         if (not edge or abs(edge[0]-30) > 3 or (flower > 99).mean() < .72
                 or (flower > 231).mean() > .08 or (flower < 45).mean() > .22):

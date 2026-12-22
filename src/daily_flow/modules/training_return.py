@@ -18,7 +18,7 @@ def recognize(frame, task, features, hit):
     if (hit('combat_clock', 870, 140, 999, 214, .74)
             or hit('training_payout', 438, 246, 701, 351)
             or hit('training_done', 838, 185, 1090, 296, .84)
-            or hit('training_take', 1021, 505, 1223, 630, .84)):
+            or hit('training_take', 1021, 505, 1223, 630, .73)):
         return None
     notice = hit('training_notice', 878, 360, 1046, 476, .86)
     pin = hit('training_indirect', 655, 463, 1265, 591, .86)
@@ -30,21 +30,21 @@ def recognize(frame, task, features, hit):
         return None
 
     # 地图要有三十精力的完整价格栏，且两种互斥的底栏只允许出现一种。
-    if hit('training_travel_cost', 1482, 851, 1779, 962, .86):
+    if hit('training_travel_cost', 1482, 851, 1779, 962, .78):
         nearby = hit('training_nearby', 1396, 940, 1595, 1032, .85)
         track = hit('training_track', 1664, 940, 1842, 1032, .85)
         if nearby or track:
-            if nearby and track and not hit('training_travel', 1490, 932, 1793, 1035, .84):
+            if nearby and track and not hit('training_travel', 1490, 932, 1793, 1035, .78):
                 return 'map', None
             return None
         return ('map', None) if training_targets.direct(frame, hit) else None
 
     if training_run.locked_detail(frame, hit):
         return 'detail', None
-    if hit('training_fee', 1553, 877, 1808, 964):
-        if (hit('training_enter', 1525, 950, 1817, 1035, .83)
-                or (hit('training_return_enemy', 1415, 306, 1614, 405)
-                    and hit('training_return_preview', 1415, 742, 1607, 828))):
+    if hit('training_fee', 1553, 877, 1808, 964, .73):
+        if (hit('training_enter', 1525, 950, 1817, 1035, .81)
+                or (hit('training_return_enemy', 1415, 306, 1614, 405, .75)
+                    and hit('training_return_preview', 1415, 742, 1607, 828, .73))):
             return 'detail', None
         return None
     if hit('training_heading', 560, 182, 784, 290):
