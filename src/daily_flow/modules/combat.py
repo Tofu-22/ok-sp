@@ -145,10 +145,12 @@ def training_visible(frame, hit):
 
 
 class Player:
-    def __init__(self, prompts=None, *, extra_objective=None, timed_only=False, read_dodge=False):
+    def __init__(self, prompts=None, *, extra_objective=None, timed_only=False, read_dodge=False,
+                 any_combat=False):
         self.read_dodge = read_dodge and timed_only
         self.extra_objective = extra_objective
         self.timed_only = timed_only
+        self.any_combat = bool(any_combat) and not timed_only
         # 只接受另行确认过的短时预警模板及其局部搜索区，不把常驻操作说明当成时机。
         self.prompts = {}
         for name, box in (prompts or {}).items():
@@ -179,21 +181,25 @@ class Player:
         if any(find(key, 54, 235, 395, 308, .97) for key in DONE_MARKS):
             return dict(unknown, page='settlement', label='已识别目标完成')
 
-        # 单目标仅接受已观察到的完整标题和数字；不能从常驻按键提示推断正在战斗。
+        # 单目标仅接受已观察到的完整标题和数字；any_combat 开启时可识别无计时大世界/任务战斗。
         timed = bool(find('clock', 870, 140, 999, 214, .74))
-        if timed:
-            if not (_timed_objective(hit)
-                    or find('boss', 54, 235, 275, 308, .80)
-                    or (self.extra_objective and self.extra_objective(frame))):
-                return unknown
-        else:
-            if self.timed_only or getattr(task, 'config', {}).get(SINGLE) is not True:
-                return unknown
-            def count_mark(keys):
-                return any(find(k, 200, 243, 291, 298, .89) for k in keys)
-            if count_mark(SINGLE_MARKS[2:]):
-                return dict(unknown, page='settlement', label='单目标已完成，停止战斗')
-            if not find('objective', 54, 235, 275, 308, .67) or not count_mark(SINGLE_MARKS[:2]):
+        timed_ok = timed and bool(_timed_objective(hit)
+                                  or find('boss', 54, 235, 275, 308, .80)
+                                  or (self.extra_objective and self.extra_objective(frame)))
+        free_combat = False
+        if not timed_ok:
+            if self.any_combat:
+                free_combat = True
+            elif not timed:
+                if self.timed_only or getattr(task, 'config', {}).get(SINGLE) is not True:
+                    return unknown
+                def count_mark(keys):
+                    return any(find(k, 200, 243, 291, 298, .89) for k in keys)
+                if count_mark(SINGLE_MARKS[2:]):
+                    return dict(unknown, page='settlement', label='单目标已完成，停止战斗')
+                if not find('objective', 54, 235, 275, 308, .67) or not count_mark(SINGLE_MARKS[:2]):
+                    return unknown
+            else:
                 return unknown
         key = find('e_key', 1740, 870, 1855, 928, .71)
         if not key:
@@ -208,6 +214,7 @@ class Player:
 
         # 同步平移的两种 HUD 布局。右侧说明只能证明所处场景。
         lock_hint = right('lock_hint', (1780, 528, 1859, 571), .76)
+        guard_hint = right('guard_hint', (1780, 568, 1859, 616), .73)
         config = getattr(task, 'config', {})
         center = config.get(OPTIONAL['parry']) is True and center_parry(hit)
         # 四个入口先用同一套随包识别，两种提示都核对，同时命中按矛盾处理。
@@ -216,10 +223,14 @@ class Player:
         if self.timed_only and read_dodge and not (center or center_shift or 'dodge' in self.prompts):
             # 旅馆补充：随包模板未命中且没有本地预警模板时，再用较慢的文字识别。
             center_shift = hotel_center_dodge(frame, task)
-        if not (center or center_shift or right('shift', (1767, 614, 1856, 655), .67)
-                or right('shift_key', (1789, 608, 1860, 660), .80)
-                or right('guard_hint', (1780, 568, 1859, 616), .73)
-                or lock_hint):
+        if free_combat:
+            # 自由战斗绝不能只凭常驻 Shift 冲刺键触发；必须有 E 键锚点且至少命中一项战斗专属标识。
+            if not (center or center_shift or guard_hint or lock_hint):
+                return unknown
+        elif not (center or center_shift or right('shift', (1767, 614, 1856, 655), .67)
+                  or right('shift_key', (1789, 608, 1860, 660), .80)
+                  or guard_hint
+                  or lock_hint):
             return unknown
         parry, dodge = (bool(name in self.prompts and find(name+'_prompt', *self.prompts[name], .94))
                          for name in ('parry', 'dodge'))
@@ -228,7 +239,8 @@ class Player:
         dodge |= center_shift
         if parry and dodge:
             return unknown
-        state = dict(page='combat', label='限时战斗' if timed else '单目标战斗', timed=timed,
+        label = '自由战斗' if free_combat else ('限时战斗' if timed_ok else '单目标战斗')
+        state = dict(page='combat', label=label, timed=timed_ok,
                      layout=(0 if abs(dx) <= 8 else 60), lock_hint=bool(lock_hint),
                      parry=parry, dodge=dodge)
         # 旅馆使用简化模式。保留 E 键布局核验，跳过每帧手动技能亮暗检测。
@@ -498,9 +510,20 @@ class CursorCovered(WindowTemporarilyBlocked):
     """光标处被其他窗口遮挡，尚未按下或已松开。只有它进入战斗内的有限复核，失焦仍直接停止。"""
 
 
+MANUAL_OVERRIDE_KEYS = (87, 65, 83, 68, 32, 27, 18, 17)  # W A S D Space Esc Alt Ctrl
+
+
+def _manual_override_active(native):
+    """检测用户是否主动按住移动或系统键（不含鼠标位移与桌面震动）。后台模式不检测宿主按键。"""
+    if getattr(native, 'is_background', False) or getattr(native, 'is_child_session', False):
+        return False
+    import win32api
+    return any(win32api.GetAsyncKeyState(k) & 0x8000 for k in MANUAL_OVERRIDE_KEYS)
+
+
 def _cursor_covered(native):
-    # 子会话由自身检查光标处窗口，不在宿主侧读取。
-    if getattr(native, 'is_child_session', False):
+    # 子会话或后台模式不检查宿主鼠标遮挡。
+    if getattr(native, 'is_child_session', False) or getattr(native, 'is_background', False):
         return False
     import win32gui
     pos = win32gui.GetCursorPos()
@@ -509,18 +532,21 @@ def _cursor_covered(native):
             and win32gui.WindowFromPoint(pos) != native.target)
 
 
-def _check_manual_skills():
-    import win32api
-    if any(win32api.GetAsyncKeyState(k) & 0x8000 for k in (69, 81)):
-        raise RuntimeError('检测到手动技能按键，停止战斗任务')
-
-
 def _controller(native, guard, on_attempt=None):
     # OK 的 _key_controller('left') 表示键盘左方向，左右鼠标复用其鼠标映射。
     # The child-session adapter performs foreground, cursor and manual-key checks
     # inside the child session; host Win32 helpers must not be called for it.
     guard()
     native.point = None
+    if getattr(native, 'is_background', False):
+        def bg_controller(button):
+            pair = native._key_controller(button)
+            guard()
+            if on_attempt:
+                on_attempt()
+            return pair
+        bg_controller.cursor_covered = lambda: False
+        return bg_controller
     if hasattr(native, '_wait_keys_clear'):
         native._wait_keys_clear(guard)
     else:
@@ -535,7 +561,7 @@ def _controller(native, guard, on_attempt=None):
         native.manual_keys_pressed()
         return child_controller
     import win32gui
-    _check_manual_skills()
+
     def controller(button):
         if button not in ('left', 'right', 'middle'):
             if _cursor_covered(native):
@@ -561,10 +587,11 @@ def _controller(native, guard, on_attempt=None):
                             and win32gui.WindowFromPoint(center) == native.target):
                         native.point = None
                         native.move(cx, cy)
-                        time.sleep(.2)
+                        time.sleep(.05)
                         guard()
                         continue
-                raise RuntimeError('鼠标不在游戏客户区，停止战斗任务')
+                    raise CursorCovered('鼠标回中点被遮挡或坐标待确认')
+                raise CursorCovered('鼠标不在游戏客户区，等待归位')
         guard()
         if on_attempt:
             on_attempt()
@@ -714,9 +741,10 @@ def _hotel_handoff(frame, task):
     return None
 
 
-def run_combat(task, native, lease, journal, *, training=False, extra_objective=None,
-               allow_manual_skills=True, hotel=False):
-    """旅馆由外层先核实简化模式；此处仅处理本房限时战斗，不操作战后页面。"""
+def run_combat(task, native, lease, journal=None, *, training=False, extra_objective=None,
+               allow_manual_skills=True, hotel=False, any_combat=False,
+               idle_delay=0.35, lost_timeout=None):
+    """旅馆由外层先核实简化模式；any_combat 支持大世界/任务自由战斗及无硬停让权恢复。"""
     from time import monotonic
     from src.daily_flow.key_runtime import check_key_runtime
     from src.daily_flow.frame_gate import FrameGate
@@ -737,8 +765,10 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
     attacks = held_frames = 0
     lost = False
     read_dodge = slow_shown = False
+    use_yield = bool(any_combat)
+    disappear_limit = lost_timeout if lost_timeout is not None else (12 if training else 6)
 
-    def guard():
+    def _base_guard():
         exit_policy = getattr(task, 'check_exit_policy', None)
         if exit_policy is not None:
             exit_policy()
@@ -746,32 +776,69 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
         check_key_runtime(task)
         if monotonic() >= deadline:
             raise RuntimeError('限时战斗任务达到总超时')
+
+    def guard():
+        _base_guard()
         native.check()
 
     def cover_sleep(seconds):
-        # 等待期间本程序没有按住任何键。逐段检查，急停、手动接管和窗口变化不必等满 2 秒。
+        # 等待期间本程序没有按住任何键。逐段检查，急停和窗口变化不必等满 2 秒。
         end = monotonic() + seconds
         native.point = None
         if hasattr(native, '_wait_keys_clear'):
-            # 刚松开的普攻可能稍后才在系统中显示为松开，只宽限约 0.25 秒；仍有键按下即为手动接管。
             native._wait_keys_clear(guard, retries=3)
         while True:
             guard()
             native.clickable()
-            if not getattr(native, 'is_child_session', False):
-                _check_manual_skills()
             left = end - monotonic()
             if left <= 0:
                 return
             task.sleep(min(.05, left))
 
-    # 与咖啡、红藤、骑术共用的有限复核：每 2 秒看一次新画面，最多 3 次。
+    # 旅馆/历练保留原有的有限复核；自由战斗 / 常驻战斗改用无硬停让权等待。
     cover_retry = WindowRetry(SimpleNamespace(info_set=task.info_set, sleep=cover_sleep))
 
-    def wait_cover(error):
-        # 战斗进度和提示记录都保留，旧画面不再作证据：恢复后两帧确认才再按键，按键前仍会检查遮挡，
-        # 仍被遮挡就再等一次。总超时照常计时，画面丢失不计等待时间。
+    def _yield_until_ready(reason):
         nonlocal last_pair, last_seen, last_clock, last_frame
+        attack_hold.stop()
+        decision.interrupt()
+        native.point = None
+        began = monotonic()
+        idle_since = None
+        task.info_set('战斗让权', f'{reason}，已松键等待恢复（按 F10 急停）')
+        while True:
+            _base_guard()
+            blocked_now = False
+            try:
+                native.check()
+            except WindowTemporarilyBlocked:
+                blocked_now = True
+            if not blocked_now and _cursor_covered(native):
+                blocked_now = True
+            if not blocked_now and _manual_override_active(native):
+                blocked_now = True
+            if blocked_now:
+                idle_since = None
+                task.sleep(.05)
+                continue
+            now = monotonic()
+            if idle_delay <= 0:
+                break
+            if idle_since is None:
+                idle_since = now
+            elif now - idle_since >= idle_delay:
+                break
+            task.sleep(min(.05, max(.01, idle_delay - (now - idle_since))))
+        waited = monotonic() - began
+        last_pair, last_seen, last_clock = last_pair+waited, last_seen+waited, last_clock+waited
+        last_frame = None
+        task.info_set('战斗让权', '已恢复接管')
+
+    def wait_cover(error):
+        nonlocal last_pair, last_seen, last_clock, last_frame
+        if use_yield:
+            _yield_until_ready(str(error))
+            return
         attack_hold.stop()
         decision.interrupt()
         began = monotonic()
@@ -791,8 +858,20 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
     last_report = None
     try:
         while True:
-            guard()
-            attack_hold.check()
+            if use_yield:
+                _base_guard()
+                attack_hold.check()
+                if _manual_override_active(native):
+                    _yield_until_ready('检测到手动操作')
+                    continue
+                try:
+                    native.check()
+                except WindowTemporarilyBlocked as blocked_err:
+                    _yield_until_ready(str(blocked_err))
+                    continue
+            else:
+                guard()
+                attack_hold.check()
             raw = task.next_frame()
             recognition_start = monotonic()
             if raw is not None and raw is previous_frame:
@@ -821,7 +900,7 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
                         task.info_set('闪避提示', '本地预警模板或中央提示' if template else '随包模板，文字识别补充')
                 prompts_config = prompt_regions(features, regions_config)
                 player = Player(prompts_config, extra_objective=extra_objective, timed_only=hotel,
-                                read_dodge=read_dodge)
+                                read_dodge=read_dodge, any_combat=any_combat)
 
             hit = frame_hit(frame, features)
 
@@ -885,7 +964,7 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
                 if not entered:
                     first_mode = state.get('timed')
                     task.info_set('状态', state.get('label', '限时战斗'))
-                elif first_mode != state.get('timed'):
+                elif not any_combat and first_mode != state.get('timed'):
                     return '战斗目标类型发生变化，停止当前场次'
                 entered = True
                 last_seen = last_clock = now
@@ -915,10 +994,11 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
                 if not lost:
                     task.info_set('战斗识别', '计时仍在，已松键等候战斗提示恢复')
                     lost = True
-            elif now-last_seen > ((12 if training else 6) if entered else 45):
+            elif now-last_seen > (disappear_limit if entered else 45):
                 return f'战斗画面消失，已停止。共操作 {total} 次' if entered else '未确认战斗，未发送输入'
             if action:
-                journal.assert_clear()
+                if journal is not None and not any_combat:
+                    journal.assert_clear()
 
                 def attempted():
                     stamp = monotonic()
@@ -931,7 +1011,7 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
                         started = attack_hold.start(native, guard)
                     else:
                         send_action(native, action, guard, on_attempt=attempted)
-                except CursorCovered as error:
+                except (WindowTemporarilyBlocked if use_yield else CursorCovered) as error:
                     decision.not_sent(action)
                     wait_cover(error)
                     continue

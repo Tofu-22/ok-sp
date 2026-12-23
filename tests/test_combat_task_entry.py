@@ -5,6 +5,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+from src.daily_flow.modules.combat import ATTACK, LOCK_ONCE, OPTIONAL, SINGLE
+
 
 class TaskDisabledException(Exception):
     pass
@@ -37,15 +39,14 @@ def load_entry():
 
 class CombatEntryTests(unittest.TestCase):
     def test_simple_attack_default_and_exit_modes_refused_before_lease(self):
-        from src.daily_flow.modules.combat import ATTACK, LOCK_ONCE, OPTIONAL, SINGLE
         module = load_entry()
         for source in ('native', 'task', 'config'):
             with self.subTest(source=source):
                 task = module.CombatTask()
-                # #142：普攻、格挡、闪避默认开启；开场锁敌、无计时战斗和 Q/E 默认关闭。
-                for key in (ATTACK, *OPTIONAL.values()):
+                # 普攻、格挡、闪避、任意战斗模式默认开启；开场锁敌、无计时旧选项、后台实验和 Q/E 默认关闭。
+                for key in (ATTACK, *OPTIONAL.values(), module.ANY_COMBAT):
                     self.assertIs(task.default_config[key], True)
-                for key in (LOCK_ONCE, SINGLE, '大招 Q', '技能 E'):
+                for key in (LOCK_ONCE, SINGLE, module.BG_INPUT, '大招 Q', '技能 E'):
                     self.assertIs(task.default_config[key], False)
                 if source == 'native':
                     task.executor.exit_after_task = True
@@ -66,7 +67,7 @@ class CombatEntryTests(unittest.TestCase):
         native.hwnd_window.visible_monitors.append(native)
         task.executor.interaction.foreground_input.return_value = native
 
-        def run(task, driver, lease, journal):
+        def run(task, driver, lease, journal, **kwargs):
             task.executor.exit_after_task = True
             return '模拟结束'
 
@@ -75,7 +76,7 @@ class CombatEntryTests(unittest.TestCase):
         lease.__exit__ = Mock(return_value=False)
         with (patch.object(module, 'acquire_window_lease', return_value=lease),
               patch.object(module.battle_mode, 'ensure_simple'),
-              patch.object(module, 'ActionJournal', return_value=SimpleNamespace(assert_clear=Mock())), patch.object(module, 'run_combat', side_effect=run),
+              patch.object(module, 'run_combat', side_effect=run),
               self.assertRaises(TaskDisabledException)):
             task.run()
         self.assertEqual([], native.hwnd_window.visible_monitors)

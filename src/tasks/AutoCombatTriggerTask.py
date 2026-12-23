@@ -1,0 +1,241 @@
+"""常驻自动战斗触发任务。探索、任务、boss 或限时副本进入战斗后松手即自动接管。"""
+from time import monotonic
+
+from ok import TriggerTask
+from ok.task.exceptions import FinishedException, TaskDisabledException
+from ok.ui.qt.kit import icon
+
+from src import task_settings
+from src.daily_flow.actions import LeaseBusy, acquire_window_lease
+from src.daily_flow.modules import combat
+from src.daily_flow.modules.combat import (
+    ATTACK,
+    OPTIONAL,
+    Player,
+    _manual_override_active,
+    frame_hit,
+    prompt_regions,
+    run_combat,
+)
+from src.daily_flow.window_retry import INTERRUPTIONS, WindowTemporarilyBlocked
+
+TIMEOUT = '总超时（秒）'
+ANY_COMBAT = '任意战斗模式（含大世界/任务）'
+IDLE_DELAY = '脱手接管延迟（秒）'
+BG_INPUT = '优先后台输入（PostMessage，实验）'
+
+_DESCRIPTIONS = {
+    **combat.DESCRIPTIONS,
+    ANY_COMBAT: '开启后可识别无倒计时的大世界、剧情与任务战斗。',
+    IDLE_DELAY: '松开移动/系统键且游戏处于前台后等待接管的时间。',
+    BG_INPUT: '尝试使用 PostMessage 后台派发键鼠，实验功能，实机未验证。',
+}
+_TIPS = {
+    **combat.TIPS,
+    ANY_COMBAT: '要求右侧 E 键锚点以及「化解」「锁定」或中央提示至少命中一项，避免大世界冲刺误触。',
+    IDLE_DELAY: '手动操作时自动让权松键；松手超过该时长后自动恢复接管。',
+    BG_INPUT: '关闭时使用弹性前台键鼠：鼠标晃动自动归位、切窗自动暂停等待恢复，不硬停任务。',
+}
+
+
+def _f10_pressed():
+    try:
+        import win32api
+        return bool(win32api.GetAsyncKeyState(0x79) & 0x8000)
+    except Exception:
+        return False
+
+
+def _normalize_frame(raw):
+    import cv2
+    if raw is None or len(raw.shape) != 3 or raw.shape[2] < 3:
+        return None
+    h, w = raw.shape[:2]
+    if (h, w) == (1080, 1920):
+        return raw
+    if h == 0 or abs(w / h - 16 / 9) > 0.015:
+        return None
+    return cv2.resize(raw[:, :, :3], (1920, 1080), interpolation=cv2.INTER_AREA)
+
+
+class AutoCombatTriggerTask(TriggerTask):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.icon = icon('scan')
+        self.name = '常驻自动战斗'
+        self.description = '常驻监听：探索/任务进入战斗后松手即自动接管，手动操作自动让权，脱战回到待机。按 F10 急停。'
+        self.instructions = (
+            '开启本开关后无需反复点击开始战斗。探索或做任务遇到战斗时只需松开移动键，'
+            '助手会自动接管普攻、化解与闪避；切窗口、按住移动键或轻碰鼠标都不会终止监听。'
+            '按住 F10 可立即关闭并停止。'
+        )
+        self.trigger_interval = 0.25
+        self._last_manual = 0.0
+        self._last_status = ''
+        self._player = None
+        self._player_key = None
+        self.default_config.update({
+            ATTACK: True,
+            OPTIONAL['parry']: True,
+            OPTIONAL['dodge']: True,
+            ANY_COMBAT: True,
+            IDLE_DELAY: 0.35,
+            BG_INPUT: False,
+            '大招 Q': False,
+            '技能 E': False,
+            TIMEOUT: 600,
+        })
+        self.config_type[TIMEOUT] = {'min': 10, 'max': 900}
+        self.config_type[IDLE_DELAY] = {'min': 0.0, 'max': 5.0}
+        self.arrange_settings()
+
+    def arrange_settings(self):
+        task_settings.arrange(
+            self,
+            [ATTACK, OPTIONAL['parry'], OPTIONAL['dodge'], ANY_COMBAT],
+            [IDLE_DELAY, BG_INPUT, '大招 Q', '技能 E', TIMEOUT],
+            descriptions=_DESCRIPTIONS,
+            tips=_TIPS,
+        )
+
+    def load_config(self):
+        task_settings.load(self, super().load_config, self.migrate_config)
+
+    def migrate_config(self, raw, config):
+        return task_settings.rename(raw, config, combat.RENAMED)
+
+    def _set_status(self, text):
+        if text != self._last_status:
+            self._last_status = text
+            self.info_set('监听状态', text)
+
+    def _get_player(self, features, frame):
+        any_combat = self.config.get(ANY_COMBAT, True) is True
+        parry_on = self.config.get(OPTIONAL['parry']) is True
+        dodge_on = self.config.get(OPTIONAL['dodge']) is True
+        key = (any_combat, parry_on, dodge_on)
+        if self._player is None or self._player_key != key:
+            if not features.check_size(frame):
+                return None
+            prompts_cfg = prompt_regions(features, self.config)
+            self._player = Player(prompts_cfg, any_combat=any_combat)
+            self._player_key = key
+        return self._player
+
+    def _is_game_foreground(self):
+        try:
+            import win32gui
+            hwnd_window = getattr(getattr(self.executor, 'method', None), 'hwnd_window', None)
+            hwnd = getattr(hwnd_window, 'hwnd', 0)
+            return bool(hwnd) and win32gui.GetForegroundWindow() == hwnd
+        except Exception:
+            return False
+
+    def _cleanup_native(self, native):
+        if native is None:
+            return
+        on_destroy = getattr(native, 'on_destroy', None)
+        if callable(on_destroy):
+            try:
+                on_destroy()
+            except Exception:
+                pass
+            return
+        monitors = getattr(getattr(native, 'hwnd_window', None), 'visible_monitors', None)
+        if monitors is not None and native in monitors:
+            monitors.remove(native)
+
+    def run(self):
+        try:
+            if _f10_pressed():
+                self._set_status('已按 F10 急停')
+                self.disable()
+                raise TaskDisabledException()
+
+            executor = self.executor
+            raw = getattr(executor, 'frame', None)
+            frame = _normalize_frame(raw)
+            if frame is None:
+                self._set_status('待机监听中（等待游戏画面）')
+                return False
+
+            features = executor.feature_set
+            player = self._get_player(features, frame)
+            if player is None:
+                self._set_status('待机监听中')
+                return False
+
+            hit = frame_hit(frame, features)
+            state = player.step(frame, self, hit)
+            if state['page'] != 'combat':
+                self._last_manual = 0.0
+                self._set_status('待机监听中')
+                return False
+
+            use_bg = self.config.get(BG_INPUT, False) is True
+            idle_delay = max(0.0, float(self.config.get(IDLE_DELAY, 0.35)))
+            now = monotonic()
+            dummy_native = type('_Probe', (), {'is_background': use_bg, 'is_child_session': False})()
+            waiting_focus = not use_bg and not self._is_game_foreground()
+            waiting_keys = not use_bg and _manual_override_active(dummy_native)
+            if waiting_focus or waiting_keys:
+                self._last_manual = now
+                self._set_status('战斗中 · 等待切回游戏' if waiting_focus else '战斗中 · 等待松手接管')
+                return False
+
+            if self._last_manual > 0 and now - self._last_manual < idle_delay:
+                self._set_status('战斗中 · 等待松手接管')
+                return False
+
+            try:
+                lease = acquire_window_lease()
+            except LeaseBusy:
+                self._set_status('其他任务运行中，暂不接管')
+                return False
+
+            native = None
+            INTERRUPTIONS.clear()
+            try:
+                native = executor.interaction.foreground_input(
+                    allow_pending=True,
+                    no_steal_focus=True,
+                    background=use_bg,
+                )
+                self._set_status('正在自动战斗（按 F10 急停）')
+                result = run_combat(
+                    self,
+                    native,
+                    lease,
+                    journal=None,
+                    any_combat=self.config.get(ANY_COMBAT, True) is True,
+                    idle_delay=idle_delay,
+                    lost_timeout=2.0,
+                    allow_manual_skills=True,
+                )
+                self._last_manual = 0.0
+                self._set_status(f'本场结束，返回待机（{result}）')
+                return True
+            except (TaskDisabledException, FinishedException):
+                raise
+            except WindowTemporarilyBlocked:
+                self._last_manual = monotonic()
+                self._set_status('战斗中 · 等待切回游戏')
+                return False
+            except Exception as error:
+                if INTERRUPTIONS.hard_stop is not None or _f10_pressed():
+                    self._set_status('已按 F10 急停')
+                    self.disable()
+                    return False
+                self.log_warning(f'常驻自动战斗本轮异常，已返回待机监听：{error}', screenshot=False)
+                self._last_manual = monotonic()
+                self._set_status('待机监听中（上轮中断已恢复）')
+                return False
+            finally:
+                self._cleanup_native(native)
+                lease.release()
+        except (TaskDisabledException, FinishedException):
+            raise
+        except Exception as error:
+            self.log_warning(f'常驻自动战斗监听异常，保持开启：{error}', screenshot=False)
+            self._set_status('待机监听中')
+            return False

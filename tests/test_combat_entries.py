@@ -36,7 +36,7 @@ DEFENCE = {'right': 'P', 'shift': 'D'}
 
 # 各文件唯一一处 run_combat 调用的完整写法。参数有增减或改写都要先核对本文件的对照是否仍成立。
 COMMON = ['native', 'lease', 'journal']
-CALLS = {'src/tasks/CombatTask.py': (['self', *COMMON], {}),
+CALLS = {'src/tasks/CombatTask.py': (['self', *COMMON], {'any_combat': 'self.config.get(ANY_COMBAT, True) is True'}),
          'src/daily_flow/modules/training_run.py': (['task', *COMMON], {'training': 'True'}),
          'src/daily_flow/modules/hotel.py': (['task', *COMMON], {
              'extra_objective': 'boss', 'allow_manual_skills': 'False', 'hotel': 'True'})}
@@ -54,7 +54,15 @@ def call_options(path):
     found = read_call((ROOT / path).read_text(encoding='utf-8'))
     assert found == CALLS[path], f'{path} 的 run_combat 调用已变化：{found}'
     # boss 是旅馆识别首领标题的对象；对照序列都显示普通目标，用不到它。
-    return {k: ast.literal_eval(v) for k, v in found[1].items() if k != 'extra_objective'}
+    out = {}
+    for k, v in found[1].items():
+        if k == 'extra_objective':
+            continue
+        if k == 'any_combat':
+            out[k] = False  # 既有跨入口一致性对照序列使用限时战斗语义。
+            continue
+        out[k] = ast.literal_eval(v)
+    return out
 
 
 def settings(entry, **switches):

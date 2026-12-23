@@ -20,9 +20,30 @@ from src.daily_flow.journal import LEGACY_ESTATE_PENDING_PATH as LOCK
 from src.resolution import client_point, supported_size, unsupported_reason
 
 
-# 失焦时仍按着这些键或鼠标，视为用户主动操作（如 Alt+Tab、点别处），不自动继续。
-# 不含骑术、咖啡自己按住的 W/A/D/Shift/空格。
+# 失焦时检测到的按键或鼠标常量（保留兼容导出；当前 check() 不再因失焦时按键而硬停）。
 MANUAL_KEYS = (1, 2, 4, 17, 18, 27, 91, 92)
+
+
+class _PostDevice:
+    """把 ok-script PostMessageInteraction 包装成 pynput 风格的 press/release 设备。"""
+
+    def __init__(self, post, is_mouse=False, get_pos=None):
+        self._post = post
+        self._is_mouse = is_mouse
+        self._get_pos = get_pos
+
+    def press(self, code):
+        if self._is_mouse:
+            x, y = self._get_pos() if self._get_pos is not None else (-1, -1)
+            self._post.mouse_down(x, y, key=code)
+        else:
+            self._post.send_key_down(code)
+
+    def release(self, code):
+        if self._is_mouse:
+            self._post.mouse_up(key=code)
+        else:
+            self._post.send_key_up(code)
 
 
 @dataclass(frozen=True)
@@ -157,10 +178,15 @@ def window_ready():
 
 
 class LiveInput(PynputInteraction):
-    def __init__(self, capture, *, refresh=False):
+    size = (1920, 1080)
+    is_background = False
+    _no_steal_focus = False
+    _post = None
+
+    def __init__(self, capture, *, refresh=False, allow_pending=False, no_steal_focus=False, background=False):
         if _selected is None and not refresh:
             raise RuntimeError('游戏尚未绑定，未发送输入。请打开游戏窗口后重新运行任务，助手会自动识别并绑定。')
-        if LOCK.exists():
+        if not allow_pending and LOCK.exists():
             raise RuntimeError('上次领取结果未核实，已阻止重复操作。请先人工核账，见 README。')
         if not isinstance(capture, WindowsGraphicsCaptureMethod):
             raise RuntimeError('实机任务要求 WGC 截图，游戏窗口可能尚未连接成功，未发送输入。请确认游戏窗口可见且未最小化，然后重新运行任务。')
@@ -169,6 +195,9 @@ class LiveInput(PynputInteraction):
         self.identity = _selected
         self.target = _selected.hwnd
         self.size = _selected.size
+        self.is_background = bool(background)
+        self._no_steal_focus = bool(no_steal_focus)
+        self._post = None
         reason = unsupported_reason(self.size)
         if reason:
             raise RuntimeError(f'{reason}。未发送输入，也未改变分辨率。')
@@ -187,25 +216,132 @@ class LiveInput(PynputInteraction):
             super().__init__(capture, window, keep_on_top=False)
             self.point = None
             self._click_tol = 0
-            if refresh:
+            if self.is_background:
+                from ok.device.interaction_methods.post_message import PostMessageInteraction
+                self._post = PostMessageInteraction(capture, window)
+                self._post.mouse_pos = (self.size[0] // 2, self.size[1] // 2)
+                self._post.bg_mouse_pos = (self.size[0] // 2, self.size[1] // 2)
+            elif refresh and not self._no_steal_focus:
                 self._wait_initial_foreground()
             self.check()
         except BaseException:
             # 构造未成功时，调用方拿不到实例来撤销注册。
             monitors = getattr(window, 'visible_monitors', ())
+            if self._post is not None and self._post in monitors:
+                monitors.remove(self._post)
             if self in monitors:
                 monitors.remove(self)
             raise
 
+    def on_destroy(self):
+        monitors = getattr(self.hwnd_window, 'visible_monitors', ())
+        if self._post is not None and self._post in monitors:
+            monitors.remove(self._post)
+        if self in monitors:
+            monitors.remove(self)
+
+    def _bg_pos(self):
+        if self.point is not None:
+            return tuple(self.point)
+        return (self.size[0] // 2, self.size[1] // 2)
+
+    def _key_controller(self, key):
+        if self.is_background and self._post is not None:
+            from ok.device.interaction_methods.keys import is_mouse_button
+            k = str(key).lower()
+            is_mouse = k in ('left', 'right', 'middle') or is_mouse_button(key)
+            if is_mouse and not is_mouse_button(key):
+                return _PostDevice(self._post, is_mouse=True, get_pos=self._bg_pos), k
+            return _PostDevice(self._post, is_mouse=False), str(key)
+        return super()._key_controller(key)
+
+    def send_key(self, key, down_time=0.01):
+        if self.is_background and self._post is not None:
+            self.check()
+            self._post.send_key(key, down_time=down_time)
+            return
+        super().send_key(key, down_time=down_time)
+
+    def send_key_down(self, key):
+        if self.is_background and self._post is not None:
+            self.check()
+            self._post.send_key_down(key)
+            return
+        super().send_key_down(key)
+
+    def send_key_up(self, key):
+        if self.is_background and self._post is not None:
+            self._post.send_key_up(key)
+            return
+        super().send_key_up(key)
+
+    def move(self, x, y):
+        if self.is_background and self._post is not None:
+            self.check()
+            self._post.move(int(x), int(y))
+            self.point = (int(x), int(y))
+            return
+        super().move(x, y)
+
+    def click(self, x=-1, y=-1, move_back=False, name=None, down_time=0.01, move=False, key="left"):
+        if self.is_background and self._post is not None:
+            self.check()
+            if x == -1 or y == -1:
+                x, y = self._bg_pos()
+            self._post.click(int(x), int(y), move_back=move_back, name=name, down_time=down_time, move=move, key=key)
+            return
+        super().click(x=x, y=y, move_back=move_back, name=name, down_time=down_time, move=move, key=key)
+
+    def mouse_down(self, x=-1, y=-1, name=None, key="left"):
+        if self.is_background and self._post is not None:
+            self.check()
+            if x == -1 or y == -1:
+                x, y = self._bg_pos()
+            self._post.mouse_down(int(x), int(y), name=name, key=key)
+            return
+        super().mouse_down(x=x, y=y, name=name, key=key)
+
+    def mouse_up(self, key="left"):
+        if self.is_background and self._post is not None:
+            self._post.mouse_up(key=key)
+            return
+        super().mouse_up(key=key)
+
+    def scroll(self, x, y, scroll_amount):
+        if self.is_background and self._post is not None:
+            self.check()
+            self._post.scroll(int(x), int(y), scroll_amount)
+            return
+        super().scroll(x, y, scroll_amount)
+
     def _wait_initial_foreground(self):
-        # 只有新任务的首次绑定允许请求一次前台。后续模块与执行中失焦均直接停止。
+        # 只有新任务的首次绑定允许请求一次前台（除非 no_steal_focus / background）。
+        if self.is_background or self._no_steal_focus:
+            return
+        import ctypes
+        from contextlib import ExitStack
         self._check_binding()
-        deadline = time.monotonic() + 1.5
-        if win32gui.GetForegroundWindow() != self.target:
+        deadline = time.monotonic() + 5.0
+        foreground = win32gui.GetForegroundWindow()
+        if foreground != self.target:
             try:
                 win32gui.SetForegroundWindow(self.target)
             except pywintypes.error as exc:
-                raise RuntimeError('Windows 未允许切到前台。请从助手窗口手动启动任务。') from exc
+                # AttachThreadInput 回退尝试一次（与 src.windows.focus_game 一致）。
+                current = ctypes.windll.kernel32.GetCurrentThreadId()
+                attach = ctypes.windll.user32.AttachThreadInput
+                targets = {win32process.GetWindowThreadProcessId(window)[0]
+                           for window in (self.target, foreground) if window}
+                try:
+                    with ExitStack() as cleanup:
+                        for thread in targets - {current}:
+                            if attach(current, thread, True):
+                                cleanup.callback(attach, current, thread, False)
+                        win32gui.BringWindowToTop(self.target)
+                        win32gui.SetForegroundWindow(self.target)
+                except pywintypes.error:
+                    if win32gui.GetForegroundWindow() != self.target:
+                        raise RuntimeError('Windows 未允许切到前台。请从助手窗口手动启动任务。') from exc
         since = None
         while True:
             self._check_binding()
@@ -218,7 +354,7 @@ class LiveInput(PynputInteraction):
                 since = now
             elif now - since >= .1:
                 return
-            time.sleep(min(.025, deadline-now))
+            time.sleep(min(.025, deadline - now))
 
     def check_window(self, window):
         if (window.hwnd != self.target or (window.top_hwnd or window.hwnd) != self.target
@@ -227,34 +363,70 @@ class LiveInput(PynputInteraction):
 
     def _check_binding(self):
         if win32api.GetAsyncKeyState(0x79) & 0x8000:  # F10
-            raise hard_stop('按下 F10，停止本次前台操作')
+            raise hard_stop('按下 F10，停止本次操作')
         self.check_window(self.hwnd_window)
         if getattr(self.capture, 'capture_hwnd', 0) not in (0, self.target):
-            raise RuntimeError('WGC 截图目标已切换，停止本次前台操作')
+            raise RuntimeError('WGC 截图目标已切换，停止本次操作')
 
     def check(self):
         self._check_binding()
+        if self.is_background:
+            return
         if win32gui.GetForegroundWindow() != self.target:
-            if any(win32api.GetAsyncKeyState(k) & 0x8000 for k in MANUAL_KEYS):
-                raise hard_stop('窗口失焦时检测到手动按键或鼠标，停止输入。')
-            # 弹窗或其他程序抢走前台：一键日常可在窗口恢复后从当前步骤继续。
-            raise blocked('所选窗口不在前台，已停止输入。')
+            # 失焦一律视为可恢复等待，不再因 Alt+Tab 或点击别处而硬停。
+            raise blocked('游戏窗口不在前台，等待恢复。')
+
+    def _wait_ready(self, guard=None, *, need_foreground=True, idle_seconds=0.0):
+        """等待窗口回到前台（且目标未遮挡）及手动按键松开；仅 F10 / guard / 窗口绑定变化才停止。"""
+        idle_since = None
+        while True:
+            self._check_binding()
+            if guard is not None:
+                guard()
+            if self.is_background:
+                return True
+            if need_foreground and win32gui.GetForegroundWindow() != self.target:
+                idle_since = None
+                time.sleep(.05)
+                continue
+            if self._any_input_held():
+                idle_since = None
+                time.sleep(.05)
+                continue
+            now = time.monotonic()
+            if idle_seconds <= 0:
+                return True
+            if idle_since is None:
+                idle_since = now
+            elif now - idle_since >= idle_seconds:
+                return True
+            time.sleep(min(.05, max(.01, idle_seconds - (now - idle_since))))
 
     def clickable(self):
         self.check()
+        if self.is_background:
+            return True
         if self._any_input_held():
-            raise hard_stop('检测到按键或鼠标按下，停止输入。')
+            self._wait_keys_clear()
         if self.point is not None:
             target_screen = win32gui.ClientToScreen(self.target, self.point)
             get_abs = getattr(self.capture, 'get_abs_cords', None)
             if get_abs is not None and tuple(get_abs(*self.point)) != target_screen:
                 raise RuntimeError('坐标不一致')
+            if win32gui.WindowFromPoint(target_screen) != self.target:
+                raise blocked('目标被遮挡，停止点击。', self.point)
             pos = win32gui.GetCursorPos()
-            tol = getattr(self, '_click_tol', 0)
+            tol = getattr(self, '_click_tol', 0) or self._cursor_tol()
             if max(abs(pos[0] - target_screen[0]), abs(pos[1] - target_screen[1])) > tol:
-                raise hard_stop('光标偏移，停止点击。')
-            if (win32gui.WindowFromPoint(pos) != self.target
-                    or win32gui.WindowFromPoint(target_screen) != self.target):
+                # 自动归位光标，不再因为手抖或桌面震动硬停任务。先清 self.point 防止 PynputInteraction.move 递归调 clickable。
+                pt = self.point
+                self.point = None
+                try:
+                    self.move(*pt)
+                finally:
+                    self.point = pt
+                pos = win32gui.GetCursorPos()
+            if win32gui.WindowFromPoint(pos) != self.target:
                 raise blocked('目标被遮挡，停止点击。', self.point)
         return True
 
@@ -262,21 +434,25 @@ class LiveInput(PynputInteraction):
     def _any_input_held():
         return any(win32api.GetAsyncKeyState(k) & 0x8000 for k in (1, 2, 4, 16, 17, 18, 27, 91, 92))
 
-    def _wait_keys_clear(self, guard=None, *, retries=15, interval=.08):
+    def _wait_keys_clear(self, guard=None, *, retries=None, interval=.05):
+        if self.is_background:
+            self.check()
+            return False
+        max_retries = 200 if retries is None else retries
         waited = False
-        for attempt in range(retries + 1):
+        for attempt in range(max_retries + 1):
             self.check()
             if waited and guard is not None:
                 guard()
             if not self._any_input_held():
                 return waited
-            if attempt < retries:
-                waited = True
-                time.sleep(interval)
-        raise hard_stop('检测到按键或鼠标持续按下，停止输入。')
+            if attempt >= max_retries:
+                raise blocked('检测到按键或鼠标持续按下，等待松开。')
+            waited = True
+            time.sleep(interval)
 
     def _cursor_tol(self) -> int:
-        return max(4, round(4 * self.size[0] / 1920))
+        return max(8, round(8 * self.size[0] / 1920))
 
     def _target_screen(self, client):
         target_screen = win32gui.ClientToScreen(self.target, client)
@@ -291,12 +467,34 @@ class LiveInput(PynputInteraction):
         return (max(abs(pos[0] - target_screen[0]), abs(pos[1] - target_screen[1])) <= tol
                 and win32gui.WindowFromPoint(pos) == self.target)
 
-    def _settle_cursor(self, client, hover_wait, guard=None, *, max_attempts=6, retry_wait=.35):
+    def _settle_cursor(self, client, hover_wait, guard=None, *, max_attempts=None, retry_wait=.05):
+        if self.is_background:
+            w, h = self.size
+            if not (0 <= client[0] < w and 0 <= client[1] < h):
+                raise RuntimeError('目标超出实际客户区')
+            target_screen = win32gui.ClientToScreen(self.target, client)
+            get_abs = getattr(self.capture, 'get_abs_cords', None)
+            if get_abs is not None and tuple(get_abs(*client)) != target_screen:
+                raise RuntimeError('坐标不一致')
+            self.point = client
+            return True
         tol = self._cursor_tol()
-        for attempt in range(max_attempts):
+        limit = 100 if max_attempts is None else max_attempts
+        for attempt in range(limit):
             self.point = None
             self._wait_keys_clear(guard)
-            self._target_screen(client)
+            target_screen = self._target_screen(client)
+            # 若用户正在快速移动鼠标，最多短暂等待 3 次确认光标停稳后再归位，避免冻结时钟时死循环。
+            prev = win32gui.GetCursorPos()
+            for _ in range(3):
+                if self._cursor_near(target_screen, tol):
+                    break
+                time.sleep(.05)
+                self.check()
+                cur = win32gui.GetCursorPos()
+                if max(abs(cur[0] - prev[0]), abs(cur[1] - prev[1])) <= tol:
+                    break
+                prev = cur
             self.move(*client)
             self.point = client
             time.sleep(hover_wait)
@@ -310,14 +508,12 @@ class LiveInput(PynputInteraction):
                 if not self._any_input_held() and self._cursor_near(target_screen, tol):
                     return True
             self.point = None
-            if attempt == max_attempts - 1 and self._any_input_held():
-                raise hard_stop('检测到按键或鼠标按下，停止输入。')
-            if attempt < max_attempts - 1:
-                # 给用户手部晃动留出缓冲时间，期间持续响应 F10 与切窗。
-                for _ in range(max(1, round(retry_wait / .05))):
-                    time.sleep(.05)
-                    self.check()
-        raise hard_stop('连续多次尝试归位光标仍发生偏移，停止点击。')
+            if attempt < limit - 1:
+                time.sleep(retry_wait)
+                self._check_binding()
+                if guard is not None:
+                    guard()
+        raise blocked('光标持续移动，等待稳定。', client)
 
     def send_reward_esc(self, guard):
         # New modules only; old send()/confirmed() behavior unchanged.
@@ -402,8 +598,10 @@ class LiveInput(PynputInteraction):
             remaining -= part
         self.point = None
 
+        tol = self._cursor_tol()
+
         def near(first, second):
-            return all(abs(x-y) <= 5 for x, y in zip(first, second))
+            return all(abs(x-y) <= tol for x, y in zip(first, second))
 
         def inspect_cursor():
             guard()
@@ -411,23 +609,32 @@ class LiveInput(PynputInteraction):
             pos = win32gui.GetCursorPos()
             x, y = win32gui.ScreenToClient(self.target, pos)
             if not (0 <= x < w and 0 <= y < h):
-                raise RuntimeError('鼠标已离开游戏客户区，未调整视角')
+                cx, cy = w // 2, h // 2
+                dest = win32gui.ClientToScreen(self.target, (cx, cy))
+                if win32gui.WindowFromPoint(dest) != self.target:
+                    raise blocked('鼠标回中点被遮挡，等待恢复。', (cx, cy))
+                self.move(cx, cy)
+                time.sleep(.03)
+                pos = win32gui.GetCursorPos()
+                x, y = win32gui.ScreenToClient(self.target, pos)
+                if not (0 <= x < w and 0 <= y < h):
+                    return None, None
             if win32gui.WindowFromPoint(pos) != self.target:
-                raise RuntimeError('鼠标所在位置被其他窗口遮挡，未调整视角')
+                raise blocked('鼠标所在位置被其他窗口遮挡，等待恢复。')
             return pos, x
 
-        def stable_cursor(retries=3):
-            pos, x = inspect_cursor()
-            for _ in range(retries):
+        def stable_cursor():
+            for _ in range(30):
+                pos, x = inspect_cursor()
+                if pos is None:
+                    time.sleep(.05)
+                    continue
+                time.sleep(.02)
                 actual, actual_x = inspect_cursor()
-                if near(actual, pos):
+                if actual is not None and near(actual, pos):
                     return actual, actual_x
-                pos, x = actual, actual_x
                 time.sleep(.03)
-            actual, actual_x = inspect_cursor()
-            if near(actual, pos):
-                return actual, actual_x
-            raise RuntimeError('校验期间鼠标位置变化超过 5 像素，未调整视角')
+            raise blocked('鼠标持续移动，等待稳定后调整视角。')
 
         for i, chunk in enumerate(chunks):
             pos, x = stable_cursor()
@@ -487,8 +694,10 @@ class LiveInput(PynputInteraction):
             remaining -= part
         self.point = None
 
+        tol = self._cursor_tol()
+
         def near(first, second):
-            return all(abs(a - b) <= 5 for a, b in zip(first, second))
+            return all(abs(a - b) <= tol for a, b in zip(first, second))
 
         def inspect_cursor():
             guard()
@@ -496,23 +705,32 @@ class LiveInput(PynputInteraction):
             pos = win32gui.GetCursorPos()
             x, y = win32gui.ScreenToClient(self.target, pos)
             if not (0 <= x < w and 0 <= y < h):
-                raise RuntimeError('鼠标已离开游戏客户区，未调整俯仰')
+                cx, cy = w // 2, h // 2
+                dest = win32gui.ClientToScreen(self.target, (cx, cy))
+                if win32gui.WindowFromPoint(dest) != self.target:
+                    raise blocked('鼠标回中点被遮挡，等待恢复。', (cx, cy))
+                self.move(cx, cy)
+                time.sleep(.03)
+                pos = win32gui.GetCursorPos()
+                x, y = win32gui.ScreenToClient(self.target, pos)
+                if not (0 <= x < w and 0 <= y < h):
+                    return None, None
             if win32gui.WindowFromPoint(pos) != self.target:
-                raise RuntimeError('鼠标所在位置被其他窗口遮挡，未调整俯仰')
+                raise blocked('鼠标所在位置被其他窗口遮挡，等待恢复。')
             return pos, y
 
-        def stable_cursor(retries=3):
-            pos, y = inspect_cursor()
-            for _ in range(retries):
+        def stable_cursor():
+            for _ in range(30):
+                pos, y = inspect_cursor()
+                if pos is None:
+                    time.sleep(.05)
+                    continue
+                time.sleep(.02)
                 actual, actual_y = inspect_cursor()
-                if near(actual, pos):
+                if actual is not None and near(actual, pos):
                     return actual, actual_y
-                pos, y = actual, actual_y
                 time.sleep(.03)
-            actual, actual_y = inspect_cursor()
-            if near(actual, pos):
-                return actual, actual_y
-            raise RuntimeError('校验期间鼠标位置变化超过 5 像素，未调整俯仰')
+            raise blocked('鼠标持续移动，等待稳定后调整俯仰。')
 
         for i, chunk in enumerate(chunks):
             pos, y = stable_cursor()
@@ -554,7 +772,7 @@ class LiveInput(PynputInteraction):
         step = round(step*w/1920)
         self.point = None
 
-        tol = max(5, round(10 * w / 1920))
+        tol = self._cursor_tol()
 
         def near(first, second):
             return all(abs(x-y) <= tol for x, y in zip(first, second))
@@ -567,7 +785,7 @@ class LiveInput(PynputInteraction):
             if not (0 <= x < w and 0 <= y < h):
                 return None, None
             if win32gui.WindowFromPoint(pos) != self.target:
-                raise RuntimeError('鼠标所在位置被其他窗口遮挡，未调整视角')
+                raise blocked('鼠标所在位置被其他窗口遮挡，等待恢复。')
             return pos, x
 
         def center_cursor():
@@ -576,13 +794,13 @@ class LiveInput(PynputInteraction):
             if (self.capture.hwnd_window is not self.hwnd_window
                     or tuple(self.capture.get_abs_cords(*launch)) != dest
                     or win32gui.WindowFromPoint(dest) != self.target):
-                raise RuntimeError('鼠标回中坐标核对失败或被遮挡，未调整视角')
+                raise blocked('鼠标回中坐标核对失败或被遮挡，等待恢复。', launch)
             self.move(*launch)
             time.sleep(.05)
             return dest
 
         pos = x = None
-        for attempt in range(5):
+        for _ in range(30):
             pos, x = inspect_cursor()
             if pos is not None:
                 break
@@ -591,12 +809,10 @@ class LiveInput(PynputInteraction):
             if pos is not None and near(pos, dest):
                 break
             pos = None
-            if attempt < 4:
-                for _ in range(6):
-                    time.sleep(.05)
-                    self.check()
+            time.sleep(.05)
+            guard()
         if pos is None:
-            raise RuntimeError('鼠标已离开游戏客户区，未调整视角')
+            raise blocked('鼠标不在游戏客户区，等待归位后调整视角。')
         if not 0 <= x+step < w:
             # A large turn cannot start at the midpoint of a 1920-wide window.
             # Reposition to the midpoint of the feasible interval, then requote
@@ -630,17 +846,15 @@ class LiveInput(PynputInteraction):
 
         import win32con
         actual = actual_x = None
-        for attempt in range(5):
+        for _ in range(30):
             actual, actual_x = inspect_cursor()
             if actual is not None and near(actual, pos):
                 break
-            if attempt < 4:
-                for _ in range(6):
-                    time.sleep(.05)
-                    self.check()
-                pos = actual if actual is not None else center_cursor()
-            else:
-                raise RuntimeError('连续校验鼠标位置仍不稳定，未调整视角')
+            time.sleep(.05)
+            guard()
+            pos = actual if actual is not None else center_cursor()
+        else:
+            raise blocked('鼠标持续移动，等待稳定后调整视角。')
         if not 0 <= actual_x+step < w:
             # 轻微漂移让落点跨出窗口；不发输入，回到上层重读方向后再处理边缘。
             return 'edge_retry'

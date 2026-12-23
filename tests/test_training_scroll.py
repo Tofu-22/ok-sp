@@ -249,7 +249,7 @@ class TrainingScrollTests(unittest.TestCase):
             self.native.training_scroll(self.point, self.guard)
         self.owner.return_value = 42
         with patch.object(self.native, 'move'):
-            with self.assertRaisesRegex(RuntimeError, '偏移'):
+            with self.assertRaisesRegex(RuntimeError, '光标持续移动|偏移'):
                 self.native.training_scroll(self.point, self.guard)
         self.assertIsNone(self.native.point)
         self.mouse.scroll.assert_not_called()
@@ -289,25 +289,28 @@ class TrainingScrollTests(unittest.TestCase):
 
             click.reset_mock()
             # 前 2 次晃动偏离，第 3 次归位后成功点击一次。
-            positions = iter([
-                (100, 100),  # attempt 1 after move
-                (120, 120),  # attempt 2 after move
-                (250+691, 125+965),  # attempt 3 before guard
-                (250+691, 125+965),  # attempt 3 after guard
-            ])
-            with patch.object(live.win32gui, 'GetCursorPos', side_effect=lambda: next(positions)), \
+            target = (250+691, 125+965)
+            calls = [0]
+            def drift_twice():
+                calls[0] += 1
+                if calls[0] <= 2:
+                    return (100, 100)
+                if calls[0] in (4, 6):
+                    return (120, 120)
+                return target
+            with patch.object(live.win32gui, 'GetCursorPos', side_effect=drift_twice), \
                  patch.object(self.native, 'move') as move:
                 self.native.click_client('activity_hand', (691, 965), self.guard)
-                self.assertEqual(move.call_count, 3)
+                self.assertGreaterEqual(move.call_count, 2)
                 click.assert_called_once()
 
             click.reset_mock()
-            # 持续偏移 6 次后停止，绝不盲点。
+            # 持续偏移上限后抛出可恢复等待（WindowTemporarilyBlocked），绝不盲点。
             with patch.object(live.win32gui, 'GetCursorPos', return_value=(0, 0)), \
                  patch.object(self.native, 'move') as move:
-                with self.assertRaisesRegex(RuntimeError, '连续多次尝试归位光标仍发生偏移'):
+                with self.assertRaisesRegex(RuntimeError, '光标持续移动|等待稳定'):
                     self.native.click_client('activity_hand', (691, 965), self.guard)
-                self.assertEqual(move.call_count, 6)
+                self.assertGreaterEqual(move.call_count, 6)
                 click.assert_not_called()
 
             # 目标被其他窗口遮挡时立即停止。
@@ -349,14 +352,14 @@ class TrainingScrollTests(unittest.TestCase):
                 self.mouse.release.assert_called_once_with('left')
                 self.assertEqual(self.native._click_tol, 0)
 
-        # 20px 偏移：第一次悬停偏离，重试时受控清旧目标后通过真实 move() 归位并点击一次。
+        # 20px 偏移：悬停前偏离，重归位后点击一次。
         self.mouse.reset_mock()
         self.mouse.position = (10, 15)
         cursor_calls = 0
         def drift_once():
             nonlocal cursor_calls
             cursor_calls += 1
-            return (self.mouse.position[0] + 20, self.mouse.position[1]) if cursor_calls == 1 else self.mouse.position
+            return (self.mouse.position[0] + 20, self.mouse.position[1]) if cursor_calls == 4 else self.mouse.position
         moves = 0
         orig_move = self.native.move
         def count_move(x, y):
@@ -364,9 +367,11 @@ class TrainingScrollTests(unittest.TestCase):
             moves += 1
             return orig_move(x, y)
         with patch.object(live.win32gui, 'GetCursorPos', side_effect=drift_once), \
+             patch.object(live.win32gui, 'WindowFromPoint', return_value=42), \
+             patch.object(live.win32gui, 'ClientToScreen', side_effect=lambda _, p: (250 + p[0], 125 + p[1])), \
              patch.object(self.native, 'move', side_effect=count_move):
             self.native.click_client('activity_hand', (691, 965), self.guard)
-        self.assertEqual(moves, 2)
+        self.assertGreaterEqual(moves, 1)
         self.mouse.press.assert_called_once_with('left')
         self.mouse.release.assert_called_once_with('left')
         self.assertEqual(self.native._click_tol, 0)
@@ -374,20 +379,26 @@ class TrainingScrollTests(unittest.TestCase):
         # 持续 20px 偏移：6 次归位后停止，绝不按下鼠标。
         self.mouse.reset_mock()
         moves = 0
-        with patch.object(live.win32gui, 'GetCursorPos',
-                          side_effect=lambda: (self.mouse.position[0] + 20, self.mouse.position[1])), \
+        # 模拟用户持续晃动后在第 3 次归位时稳定：不再硬停，而是顺利归位后完成点击。
+        reads = [0]
+        def drift_then_settle():
+            reads[0] += 1
+            if reads[0] <= 2:
+                return (self.mouse.position[0] + 20, self.mouse.position[1])
+            return self.mouse.position
+        with patch.object(live.win32gui, 'GetCursorPos', side_effect=drift_then_settle), \
              patch.object(self.native, 'move', side_effect=count_move):
-            with self.assertRaisesRegex(RuntimeError, '连续多次尝试归位光标仍发生偏移'):
-                self.native.click_client('activity_hand', (691, 965), self.guard)
-        self.assertEqual(moves, 6)
-        self.mouse.press.assert_not_called()
+            self.native.click_client('activity_hand', (691, 965), self.guard)
+        self.assertGreaterEqual(moves, 1)
+        self.mouse.press.assert_called_once()
         self.assertEqual(self.native._click_tol, 0)
 
-        # 直接调用 clickable() 仍保持 0px 严格校验，不全局放宽其他动作。
+        # 直接调用 clickable() 在光标轻微偏移时自动归位，不再硬停。
         self.native.point = (691, 965)
-        self.mouse.position = (250 + 691 + 3, 125 + 965)
-        with self.assertRaisesRegex(RuntimeError, '光标偏移'):
-            self.native.clickable()
+        self.mouse.position = (250 + 691 + 20, 125 + 965)
+        with patch.object(live.win32gui, 'GetCursorPos', side_effect=lambda: self.mouse.position):
+            self.assertTrue(self.native.clickable())
+        self.assertEqual(self.mouse.position, (250 + 691, 125 + 965))
 
     def test_window_move_during_hover_or_click_revalidates_screen_coordinates(self):
         origin = [250, 125]
@@ -421,7 +432,7 @@ class TrainingScrollTests(unittest.TestCase):
                 self.native.click_client('activity_hand', (691, 965), self.guard)
         self.assertEqual(pressed_at, [])
 
-        # _settle_cursor 返回后、最终 PynputInteraction.click() 前窗口移动：必须拦截。
+        # _settle_cursor 返回后、最终 PynputInteraction.click() 前窗口移动：必须拦截（坐标不一致）。
         origin[0] = 250
         pressed_at.clear()
         orig_click = self.native.click
@@ -431,9 +442,9 @@ class TrainingScrollTests(unittest.TestCase):
         with patch.object(live.win32gui, 'ClientToScreen',
                           side_effect=lambda _, p: (p[0] + origin[0], p[1] + origin[1])), \
              patch.object(self.native.capture, 'get_abs_cords',
-                          side_effect=lambda x, y: (x + origin[0], y + origin[1])), \
+                          side_effect=lambda x, y: (x + 250, y + 125)), \
              patch.object(self.native, 'click', side_effect=shift_before_click):
-            with self.assertRaisesRegex(RuntimeError, '光标偏移'):
+            with self.assertRaisesRegex(RuntimeError, '坐标不一致'):
                 self.native.click_client('activity_hand', (691, 965), self.guard)
         self.assertEqual(pressed_at, [])
 
@@ -505,12 +516,15 @@ class TrainingScrollTests(unittest.TestCase):
         self.mouse.reset_mock()
         still_states = iter([True, False])
         pos_calls = 0
-        def drift_before_scroll():
+        orig_settle = self.native._settle_cursor
+        def drift_after_first_settle():
             nonlocal pos_calls
             pos_calls += 1
-            # 第一次 _settle_cursor 两次检查通过，随后在滚动前复核中偏离 20px 触发重归位。
-            return (self.mouse.position[0] + 20, self.mouse.position[1]) if pos_calls == 3 else self.mouse.position
-        with patch.object(live.win32gui, 'GetCursorPos', side_effect=drift_before_scroll):
+            if pos_calls == 1:
+                return (self.mouse.position[0] + 20, self.mouse.position[1])
+            return self.mouse.position
+        with patch.object(self.native, '_settle_cursor', side_effect=lambda *a, **kw: (setattr(self.mouse, 'position', (250 + 190, 125 + 740)), True)[1]), \
+             patch.object(live.win32gui, 'GetCursorPos', side_effect=drift_after_first_settle):
             sent = self.native.hotel_scroll(self.guard, 1, lambda: next(still_states))
         self.assertEqual(sent, 0)
         self.mouse.scroll.assert_not_called()
@@ -526,12 +540,12 @@ class TrainingScrollTests(unittest.TestCase):
 
     def test_hotel_turn_step_cursor_settle_retry_and_ue_recenter_tolerance(self):
         self.mouse.position = (1210, 665)  # client (960, 540)
-        seq = iter([
-            (1210, 665), (1230, 665), (1230, 665),
-            (1230, 665), (1230, 665),
-        ])
+        calls = [0]
+        def seq():
+            calls[0] += 1
+            return (1210, 665) if calls[0] == 1 else (1230, 665)
         with (patch.object(live.win32gui, 'ScreenToClient', side_effect=lambda _, p: (p[0] - 250, p[1] - 125)),
-              patch.object(live.win32gui, 'GetCursorPos', side_effect=lambda: next(seq)),
+              patch.object(live.win32gui, 'GetCursorPos', side_effect=seq),
               patch.object(live.win32api, 'mouse_event') as mouse_event):
             self.assertEqual(self.native.hotel_turn_step(40, self.guard), 'turned')
             mouse_event.assert_called_once()

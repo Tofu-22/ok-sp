@@ -37,7 +37,9 @@ class CoreTests(unittest.TestCase):
         self.assertFalse(config['windows']['start_exe'])
         self.assertFalse(config['custom_tasks'])
         self.assertFalse(config['mcp']['enabled'])
-        self.assertEqual(config['trigger_tasks'], [])
+        self.assertEqual(config['trigger_tasks'], [
+            ['src.tasks.AutoCombatTriggerTask', 'AutoCombatTriggerTask']])
+        self.assertEqual(build_config('test.exe', diagnostics=True)['trigger_tasks'], [])
         # #142：普通手动任务只有六项，按首屏顺序；独立地产入口已移除。
         self.assertEqual(config['onetime_tasks'], [
             ['src.tasks.DailyUnifiedTask', 'DailyUnifiedTask'],

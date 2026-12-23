@@ -462,35 +462,34 @@ class LiveInputClassificationTests(unittest.TestCase):
             self.driver.clickable()
         self.assertTrue(INTERRUPTIONS.resumable())
 
-    def test_f10_keys_and_cursor_moves_are_hard_stops(self):
-        for change in ({'keys': {0x79}}, {'keys': {1}}, {'cursor': (300, 300)}):
-            with self.subTest(change=change):
-                INTERRUPTIONS.clear()
-                state = dict(self.state, **change)
-                self.state.update(state)
-                with self.assertRaises(RuntimeError) as caught:
-                    self.driver.clickable()
-                self.assertNotIsInstance(caught.exception, WindowTemporarilyBlocked)
-                self.assertIsNotNone(INTERRUPTIONS.hard_stop)
-                self.assertFalse(INTERRUPTIONS.resumable())
-                self.state.update(keys=set(), cursor=(110, 60))
+    def test_only_f10_is_hard_stop_while_cursor_drift_rehomes(self):
+        # 仅 F10 触发硬停；光标偏移会自动归位，不再硬停。
+        INTERRUPTIONS.clear()
+        self.state.update(keys={0x79}, cursor=(110, 60))
+        with self.assertRaises(RuntimeError) as caught:
+            self.driver.clickable()
+        self.assertNotIsInstance(caught.exception, WindowTemporarilyBlocked)
+        self.assertIsNotNone(INTERRUPTIONS.hard_stop)
+        self.assertFalse(INTERRUPTIONS.resumable())
 
-    def test_manual_input_at_focus_loss_is_a_hard_stop(self):
+        INTERRUPTIONS.clear()
+        self.state.update(keys=set(), cursor=(300, 300))
+        with patch.object(self.driver, 'move', side_effect=lambda x, y: self.state.update(cursor=(110, 60))) as mv:
+            self.assertTrue(self.driver.clickable())
+        mv.assert_called_once_with(10, 10)
+        self.assertIsNone(INTERRUPTIONS.hard_stop)
+
+    def test_focus_loss_with_manual_keys_is_resumable_blocked(self):
+        # 失焦时无论是否按着键，都视为可恢复等待，不再硬停。
         self.state['foreground'] = 99
-        for key in (18, 1, 91):  # Alt（Alt+Tab）、鼠标左键、Win
+        for key in (18, 1, 91, 87, 16):
             with self.subTest(key=key):
                 INTERRUPTIONS.clear()
                 self.state['keys'] = {key}
-                with self.assertRaises(RuntimeError) as caught:
+                with self.assertRaises(WindowTemporarilyBlocked):
                     self.driver.check()
-                self.assertNotIsInstance(caught.exception, WindowTemporarilyBlocked)
-                self.assertFalse(INTERRUPTIONS.resumable())
-        # 骑术自己按住的 W 和 Shift 不算手动操作。
-        INTERRUPTIONS.clear()
-        self.state['keys'] = {87, 16}
-        with self.assertRaises(WindowTemporarilyBlocked):
-            self.driver.check()
-        self.assertTrue(INTERRUPTIONS.resumable())
+                self.assertIsNone(INTERRUPTIONS.hard_stop)
+                self.assertTrue(INTERRUPTIONS.resumable())
 
     def test_ready_rechecks_the_covered_target(self):
         self.state['under'] = 99
