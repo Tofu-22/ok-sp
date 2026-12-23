@@ -55,8 +55,13 @@ class _VineRecheckMiss(Exception):
     """回合胜利发送前复核帧仍在同页或过渡（提示闪动、位置微移）：本次不点，继续观察。"""
 
 
+class _CoffeeRecheckMiss(Exception):
+    """咖啡选豆/选杯/配料发送前复核帧发生变化（悬停动画或选中环过渡）：本次不点，重读画面。"""
+
+
 # 回合胜利发送前复核连续未通过的上限；超过即停止，不点击。
 VINE_RECHECK_MISSES = 3
+COFFEE_RECHECK_MISSES = 6
 
 
 def _vine_win_stage(hit):
@@ -743,18 +748,23 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             # 仅在原页原目标仍清晰可见时重试。牌序、已选、弃牌和出牌次数均在签名中。
             card = (mode == 'vine' and page == 'hand' and point[1] in (780, 965)
                     and len(state.get('cards', ())) in (8, 9, 11) and state.get('selected') is not None)
-            # 回合胜利点空白后仍停在同页：按原重试次数和间隔，经发送前复核后有限重试。
-            safe_retry = (card or (mode == 'vine' and page in ('challenge','loss_summary','win_summary','round_win')))
+            coffee_retry = (mode == 'coffee' and page in ('beans', 'extras', 'select', 'list', 'stage', 'campaign_exit'))
+            # 回合胜利点空白后仍停在同页，以及咖啡工坊选豆/配料/切页未响应时，经复核后有限重试。
+            safe_retry = (card or coffee_retry or (mode == 'vine' and page in ('challenge','loss_summary','win_summary','round_win')))
+            effective_delay = 0.8 if coffee_retry else retry_delay
+            effective_limit = max(3, retry_limit) if coffee_retry else retry_limit
             retry = (safe_retry and same and signature == previous
-                     and retried < retry_limit and now-changed >= retry_delay)
+                     and retried < effective_limit and now-changed >= effective_delay)
             # 单张已按预期抬起/落下，当前帧和下次悬停帧即可构成双帧核验。
             # 首张、补牌、未生效重试、出牌和弃牌继续走完整稳定检查。
             following = (card and not same and not pending_hand and not read_pass
                          and hasattr(player, 'selection_confirmed') and player.selection_confirmed(state))
             if (signature != previous and not following) or (same and not retry):
-                if same and now-changed > 7:
+                if same and (not safe_retry or retried >= effective_limit) and now-changed > 7:
                     if mode == 'vine' and page == 'round_win':
                         return f'「{label}」后界面未变化（已点但未换页，重试 {retried} 次），已停止'
+                    if coffee_retry:
+                        return f'「{label}」后界面未变化（已重试 {retried} 次），已停止'
                     return f'「{label}」后界面未变化，已停止'
                 previous = signature
                 if mode == 'vine' and page == 'challenge' and not same:
@@ -839,6 +849,13 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                                 raise RuntimeError('咖啡结算或结束提示已变化，停止点击')
                             return
                         if current != state:
+                            if page in ('beans', 'extras') and (
+                                current.get('page') in ('unknown', 'transition')
+                                or (current.get('page') == page
+                                    and current.get('cards') == state.get('cards')
+                                    and current.get('label') == '下一步')
+                            ):
+                                raise _CoffeeRecheckMiss('咖啡订单或选中状态变化，未点击')
                             if page in ('beans', 'extras'):
                                 raise RuntimeError('咖啡订单或选中状态变化，未点击')
                             raise RuntimeError('咖啡结算或结束提示已变化，停止点击')
@@ -915,6 +932,14 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                 task.info_set('牌局状态', f'继续提示未确认，发送前复核 {recheck_misses} 次未通过，本次不点击')
                 task.sleep(.06)
                 continue
+            except _CoffeeRecheckMiss:
+                recheck_misses += 1
+                previous = None
+                if recheck_misses >= COFFEE_RECHECK_MISSES:
+                    return f'「{label}」订单或选中状态连续变化（复核 {recheck_misses} 次），未点击，停止操作'
+                task.info_set('咖啡复核', f'悬停或动画导致画面微变，重读第 {recheck_misses}/{COFFEE_RECHECK_MISSES} 次')
+                task.sleep(.08)
+                continue
             window_retry.clear()
             recheck_misses = 0
             if mode == 'coffee' and hasattr(player, 'after_click'):
@@ -922,7 +947,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             read_pass = 0
             retried = retried+1 if retry else 0
             if retry:
-                task.info_set('本次重试', f'{label} · {retried}/{retry_limit}')
+                task.info_set('本次重试', f'{label} · {retried}/{effective_limit}')
                 if mode == 'vine' and page == 'round_win':
                     task.info_set('牌局状态', f'已点但未换页，复核后重试 {retried}/{retry_limit}')
             if mode == 'vine':

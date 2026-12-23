@@ -27,14 +27,14 @@ BG_INPUT = '优先后台输入（PostMessage，实验）'
 _DESCRIPTIONS = {
     **combat.DESCRIPTIONS,
     ANY_COMBAT: '开启后可识别无倒计时的大世界、剧情与任务战斗。',
-    IDLE_DELAY: '松开移动/系统键且游戏处于前台后等待接管的时间。',
-    BG_INPUT: '尝试使用 PostMessage 后台派发键鼠，实验功能，实机未验证。',
+    IDLE_DELAY: '松开移动/系统键后等待接管的时间（后台模式下忽略切窗）。',
+    BG_INPUT: '已实机验证：后台 PostMessage 普攻/化解/闪避全程不抢鼠标、不抢焦点。',
 }
 _TIPS = {
     **combat.TIPS,
     ANY_COMBAT: '要求右侧 E 键锚点以及「化解」「锁定」或中央提示至少命中一项，避免大世界冲刺误触。',
     IDLE_DELAY: '手动操作时自动让权松键；松手超过该时长后自动恢复接管。',
-    BG_INPUT: '关闭时使用弹性前台键鼠：鼠标晃动自动归位、切窗自动暂停等待恢复，不硬停任务。',
+    BG_INPUT: '默认开启。关闭时改用弹性前台键鼠：鼠标晃动自动归位、切窗自动暂停等待恢复。',
 }
 
 
@@ -82,7 +82,7 @@ class AutoCombatTriggerTask(TriggerTask):
             OPTIONAL['dodge']: True,
             ANY_COMBAT: True,
             IDLE_DELAY: 0.35,
-            BG_INPUT: False,
+            BG_INPUT: True,
             '大招 Q': False,
             '技能 E': False,
             TIMEOUT: 600,
@@ -175,12 +175,14 @@ class AutoCombatTriggerTask(TriggerTask):
                 self._set_status('待机监听中（按 F10 关闭）')
                 return False
 
-            use_bg = self.config.get(BG_INPUT, False) is True
+            use_bg = self.config.get(BG_INPUT, True) is True
             idle_delay = max(0.0, float(self.config.get(IDLE_DELAY, 0.35)))
             now = monotonic()
-            dummy_native = type('_Probe', (), {'is_background': use_bg, 'is_child_session': False})()
-            waiting_focus = not use_bg and not self._is_game_foreground()
-            waiting_keys = not use_bg and _manual_override_active(dummy_native)
+            game_fg = self._is_game_foreground()
+            hwnd = getattr(getattr(getattr(executor, 'method', None), 'hwnd_window', None), 'hwnd', 0)
+            dummy_native = type('_Probe', (), {'is_background': use_bg, 'is_child_session': False, 'target': hwnd})()
+            waiting_focus = not use_bg and not game_fg
+            waiting_keys = game_fg and _manual_override_active(dummy_native)
             if waiting_focus or waiting_keys:
                 self._last_manual = now
                 self._set_status('战斗中 · 等待切回游戏' if waiting_focus else '战斗中 · 等待松手接管')
@@ -203,6 +205,7 @@ class AutoCombatTriggerTask(TriggerTask):
                     allow_pending=True,
                     no_steal_focus=True,
                     background=use_bg,
+                    refresh=True,
                 )
                 self._set_status('正在自动战斗（按 F10 关闭）')
                 result = run_combat(

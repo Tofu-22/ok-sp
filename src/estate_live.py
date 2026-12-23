@@ -25,7 +25,7 @@ MANUAL_KEYS = (1, 2, 4, 17, 18, 27, 91, 92)
 
 
 class _PostDevice:
-    """把 ok-script PostMessageInteraction 包装成 pynput 风格的 press/release 设备。"""
+    """把 ok-script PostMessageInteraction 包装成 pynput 风格的 press/release 设备（战斗无需移动物理光标）。"""
 
     def __init__(self, post, is_mouse=False, get_pos=None):
         self._post = post
@@ -33,11 +33,16 @@ class _PostDevice:
         self._get_pos = get_pos
 
     def press(self, code):
+        # 实机验证 SilverPalace (UnrealWindow) 在失焦后台必须先收到 WM_ACTIVATE(WA_ACTIVE) 才会处理后续输入。
+        try:
+            self._post.try_activate(force=True)
+        except Exception:
+            pass
         if self._is_mouse:
             x, y = self._get_pos() if self._get_pos is not None else (-1, -1)
             self._post.mouse_down(x, y, key=code)
         else:
-            self._post.send_key_down(code)
+            self._post.send_key_down(code, activate=False)
 
     def release(self, code):
         if self._is_mouse:
@@ -258,6 +263,10 @@ class LiveInput(PynputInteraction):
     def send_key(self, key, down_time=0.01):
         if self.is_background and self._post is not None:
             self.check()
+            try:
+                self._post.try_activate(force=True)
+            except Exception:
+                pass
             self._post.send_key(key, down_time=down_time)
             return
         super().send_key(key, down_time=down_time)
@@ -265,7 +274,11 @@ class LiveInput(PynputInteraction):
     def send_key_down(self, key):
         if self.is_background and self._post is not None:
             self.check()
-            self._post.send_key_down(key)
+            try:
+                self._post.try_activate(force=True)
+            except Exception:
+                pass
+            self._post.send_key_down(key, activate=False)
             return
         super().send_key_down(key)
 
@@ -288,7 +301,28 @@ class LiveInput(PynputInteraction):
             self.check()
             if x == -1 or y == -1:
                 x, y = self._bg_pos()
-            self._post.click(int(x), int(y), move_back=move_back, name=name, down_time=down_time, move=move, key=key)
+            try:
+                self._post.try_activate(force=True)
+            except Exception:
+                pass
+            # Slate UI 按钮需临时把系统光标移到客户区目标点发送 PostMessage，结束后立刻还原原光标位置，全程不抢焦点。
+            saved = None
+            try:
+                screen_pt = win32gui.ClientToScreen(self.target, (int(x), int(y)))
+                saved = win32api.GetCursorPos()
+                win32api.SetCursorPos(screen_pt)
+                time.sleep(0.025)
+            except Exception:
+                saved = None
+            try:
+                self._post.click(int(x), int(y), move_back=False, name=name, down_time=down_time, move=True, key=key)
+            finally:
+                if saved is not None:
+                    try:
+                        time.sleep(0.015)
+                        win32api.SetCursorPos(saved)
+                    except Exception:
+                        pass
             return
         super().click(x=x, y=y, move_back=move_back, name=name, down_time=down_time, move=move, key=key)
 

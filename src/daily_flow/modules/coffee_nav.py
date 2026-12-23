@@ -14,26 +14,39 @@ STALL_PX, STALL_CAP, ALIGN_CAP, ALIGN_SECONDS = 6, 2, 6, 30
 STEADY_PX = 4
 
 
+def _location_ocr(frame, task):
+    if not callable(getattr(task, 'ocr', None)):
+        return False
+    from src.daily_flow.ocr import read_region_words
+    try:
+        text = ''.join(read_region_words(frame, task, 1341, 106, 1630, 160))
+    except (RuntimeError, AttributeError):
+        return False
+    return '莫戈街' in text and '临河区' in text
+
+
 def step(frame, task, hit):
     if frame is None or frame.shape[:2] != (1080, 1920):
         return None
 
-    title = hit('coffee_nav_map', 1314, 10, 1625, 106)
-    pin = hit('coffee_nav_pin', 43, 213, 264, 305)
-    hud = hit('hud_h', 310, 25, 365, 88, threshold=.84)
+    title = hit('coffee_nav_map', 1314, 10, 1625, 106, threshold=.82)
+    pin = hit('coffee_nav_pin', 43, 213, 264, 305, threshold=.76)
+    hud = hit('hud_h', 310, 25, 365, 88, threshold=.75)
     if title or pin:
         # 左侧活动和右侧详情须同时指向临河区咖啡工坊。按钮按下或地图切换时文字变暗。
-        if hud or not (title and pin and hit('coffee_nav_location', 1341, 106, 1630, 160)):
+        location = (hit('coffee_nav_location', 1341, 106, 1630, 160, threshold=.80)
+                    or _location_ocr(frame, task))
+        if hud or not (title and pin and location):
             return None
-        travel = hit('coffee_nav_travel', *AREAS['travel'])
+        travel = hit('coffee_nav_travel', *AREAS['travel'], threshold=.80)
         if travel and (frame[962:1018, 1520:1710, :3].min(axis=2) > 177).sum() >= 300:
             return 'travel', travel
         return None
 
     if not hud:
         return None
-    key = hit('coffee_enter_key', 903, 529, 982, 600, threshold=.78)
-    hint = hit('coffee_enter_hint', 986, 526, 1170, 602, threshold=.85)
+    key = hit('coffee_enter_key', 903, 529, 982, 600, threshold=.75)
+    hint = hit('coffee_enter_hint', 986, 526, 1170, 602, threshold=.76)
     if key or hint:
         # 提示出现即停止移动。实际按 F 仍由 Player 连续两帧复核，导航层不按键。
         if (key and hint and abs(key[1]-hint[1]) <= 5 and 128 <= hint[0]-key[0] <= 141

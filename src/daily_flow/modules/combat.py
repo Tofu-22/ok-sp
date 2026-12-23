@@ -137,10 +137,22 @@ def _timed_objective(hit):
             or hit('combat_objective_light', 54, 235, 275, 308, threshold=.78))
 
 
-def training_visible(frame, hit):
+def _timed_objective_ocr(frame, task):
+    if frame is None or not callable(getattr(task, 'ocr', None)):
+        return False
+    from re import fullmatch
+    from src.daily_flow.ocr import read_region_words
+    try:
+        words = read_region_words(frame, task, 74, 235, 330, 308)
+    except (RuntimeError, AttributeError):
+        return False
+    return fullmatch(r'[^0-9\u4e00-\u9fff]*击败所有敌人[:：]?[0-9]{1,2}/[0-9]{1,2}[^0-9\u4e00-\u9fff]*', ''.join(words)) is not None
+
+
+def training_visible(frame, hit, task=None):
     """历练入口和战斗循环共享同一套限时目标条件。"""
     return bool(hit('combat_clock', 870, 140, 999, 214, threshold=.74)
-                and _timed_objective(hit)
+                and (_timed_objective(hit) or _timed_objective_ocr(frame, task))
                 and hit('combat_e_key', 1740, 870, 1855, 928, threshold=.71))
 
 
@@ -185,7 +197,8 @@ class Player:
         timed = bool(find('clock', 870, 140, 999, 214, .74))
         timed_ok = timed and bool(_timed_objective(hit)
                                   or find('boss', 54, 235, 275, 308, .80)
-                                  or (self.extra_objective and self.extra_objective(frame)))
+                                  or (self.extra_objective and self.extra_objective(frame))
+                                  or (not self.timed_only and _timed_objective_ocr(frame, task)))
         free_combat = False
         if not timed_ok:
             if self.any_combat:
@@ -213,7 +226,7 @@ class Player:
             return find(name, x+dx, y+dy, min(1920, r+dx), b+dy, threshold)
 
         # 同步平移的两种 HUD 布局。右侧说明只能证明所处场景。
-        lock_hint = right('lock_hint', (1780, 528, 1859, 571), .76)
+        lock_hint = right('lock_hint', (1780, 528, 1859, 571), .70)
         guard_hint = right('guard_hint', (1780, 568, 1859, 616), .73)
         config = getattr(task, 'config', {})
         center = config.get(OPTIONAL['parry']) is True and center_parry(hit)
@@ -514,9 +527,19 @@ MANUAL_OVERRIDE_KEYS = (87, 65, 83, 68, 32, 27, 18, 17)  # W A S D Space Esc Alt
 
 
 def _manual_override_active(native):
-    """检测用户是否主动按住移动或系统键（不含鼠标位移与桌面震动）。后台模式不检测宿主按键。"""
-    if getattr(native, 'is_background', False) or getattr(native, 'is_child_session', False):
+    """检测用户是否主动按住移动或系统键（不含鼠标位移与桌面震动）。后台模式仅在游戏位于前台时检测。"""
+    if getattr(native, 'is_child_session', False):
         return False
+    if getattr(native, 'is_background', False):
+        target = getattr(native, 'target', 0)
+        if not target:
+            return False
+        try:
+            import win32gui
+            if win32gui.GetForegroundWindow() != target:
+                return False
+        except Exception:
+            return False
     import win32api
     return any(win32api.GetAsyncKeyState(k) & 0x8000 for k in MANUAL_OVERRIDE_KEYS)
 

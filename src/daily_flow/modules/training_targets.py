@@ -49,7 +49,7 @@ def recognize(frame, task, hit, target):
         point = direct(frame, hit)
         if point:
             marker = _MAP_TEMPLATES.get(target)
-            title = marker and hit('training_'+marker,1362,14,1646,114,.90)
+            title = marker and hit('training_'+marker,1362,14,1646,114,.85)
             if title or words((1412,33,1614,92)) == (target,):
                 return Scene('travel',point)
         return Scene()
@@ -57,9 +57,9 @@ def recognize(frame, task, hit, target):
     if hit('hud_h',310,25,365,88,.75):
         # 传送后只允许朝正前方的同名、同分类标记短距离接近。
         if target == EXERCISE and any(
-                hit('training_'+key,641,221,1055,473,.76)
+                hit('training_'+key,580,160,1120,473,.72)
                 for key in ('gate','gate_med','gate_mid','gate_walk','gate_near','portal1','portal2')):
             return Scene('gate_walk')
-        if words((641,214,1056,464)) == (target, category(target)):
+        if words((580,160,1120,464)) == (target, category(target)):
             return Scene('gate_walk')
     return Scene()

@@ -62,7 +62,7 @@ def first_screen():
     hotel = __import__('src.daily_flow.modules.hotel_difficulty', fromlist=['MODE']).MODE
     return {
         'DailyUnifiedTask': [AUTO],
-        'CombatTask': [combat.ATTACK, combat.OPTIONAL['parry'], combat.OPTIONAL['dodge']],
+        'CombatTask': [combat.ATTACK, combat.OPTIONAL['parry'], combat.OPTIONAL['dodge'], '任意战斗模式（含大世界/任务）'],
         'TrainingTask': [tr.TARGET, tr.ALLOW, tr.RATE],
         'CoffeeTask': ['领取次数', '通关后进入下一关'],
         'VineTask': ['领取次数'],

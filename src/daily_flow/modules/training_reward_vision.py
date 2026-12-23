@@ -29,7 +29,7 @@ def observe_reward_marker(frame, hit, edge_hit=None, evidence=None, *, near_hint
         return point
     edge_hit = edge_hit or hit
     def world(find):
-        return (find('hud_h',310,25,365,88,.84)
+        return (find('hud_h',310,25,365,88,.75)
                 and (find('hud_alt',1780,77,1895,135,.81) or find('hud_esc',1780,77,1895,135,.81)))
 
     original_world = world(hit)
@@ -37,7 +37,8 @@ def observe_reward_marker(frame, hit, edge_hit=None, evidence=None, *, near_hint
     # The fallback may only propose a bounded edge turn. It never supplies
     # the movement or claim UI state, and still needs both world HUD anchors.
     weak_edge_world = (edge_hit('hud_h',310,25,365,88,.75)
-                       and edge_hit('hud_alt',1780,77,1895,135,.76))
+                       and (edge_hit('hud_alt',1780,77,1895,135,.76)
+                            or edge_hit('hud_esc',1780,77,1895,135,.76)))
     # A front-facing reward icon is distinct from the directional HUD.
     # Keep the fallback local to the center and require both shapes and HUD anchors.
     center = None
@@ -52,8 +53,8 @@ def observe_reward_marker(frame, hit, edge_hit=None, evidence=None, *, near_hint
     def edge(box):
         # Require both reward shapes on the very same icon. A quest diamond
         # can have a direction arrow as well; the arrow alone is not evidence.
-        side = edge_hit('training_reward_side', *box, .82)
-        marker = edge_hit('training_mark', *box, .88) if side else None
+        side = edge_hit('training_reward_side', *box, .72)
+        marker = edge_hit('training_mark', *box, .80) if side else None
         return marker if marker and max(abs(a-b) for a,b in zip(side,marker)) <= 6 else None
 
     # Mirror the extra padding at the inward boundary so neither side clips the icon.
@@ -71,11 +72,11 @@ def observe_reward_marker(frame, hit, edge_hit=None, evidence=None, *, near_hint
     if weak_edge_world:
         left = left or observed('edge_left_weak', weak_edge(left_box))
         right = right or observed('edge_right_weak', weak_edge(right_box))
-    side = observed('side_candidate', hit('training_reward_side', 1510,305,1700,495,.82))
+    side = observed('side_candidate', hit('training_reward_side', 1510,305,1700,495,.72))
 
     def inner():
-        point = observed('in_frame_mark', hit('training_mark', 360,140,1560,435,.88))
-        return point or observed('in_frame_close', hit('training_mark_close', 360,140,1560,435,.90))
+        point = observed('in_frame_mark', hit('training_mark', 360,140,1560,435,.80))
+        return point or observed('in_frame_close', hit('training_mark_close', 360,140,1560,435,.73))
 
     # Evidence only: a screen-edge vote can otherwise hide an in-frame match.
     # Do not use this extra observation to alter control decisions.

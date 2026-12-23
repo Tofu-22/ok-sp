@@ -450,6 +450,14 @@ def _same_view(before, after):
         and max(abs(a-b) for a,b in zip(before.point,after.point)) <= 4)
 
 
+def _payout_confirm_ocr(frame, task):
+    try:
+        words = read_region_words(frame, task, 513, 337, 1039, 415)
+    except (RuntimeError, AttributeError):
+        return False
+    return ''.join(words).replace('，', ',') == '可消耗精力领取对应奖励,请确认是否领取'
+
+
 def _retry_cta(frame, task):
     # 已由调用方确认「历练成功／获得／退出历练」；OCR只扫右侧按钮和其费用行。
     if frame[978:1005, 1092:1133, :3].mean() < 140:
@@ -475,16 +483,23 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE, *, edge_hit=None,
     if target not in TARGETS:
         return unknown
     if mark('done', 838,185,1090,296,.84):
-        leave = mark('exit', 601,936,809,1037,.83)
-        if leave and mark('got', 895,253,1033,333):
+        leave = mark('exit', 601,936,809,1037,.80)
+        if leave and mark('got', 895,253,1033,333,.87):
             retry_point, label_cost = _retry_cta(frame, task) if in_run else (None, None)
             return Scene('result', leave, double_badge=bool(mark('double', 575,410,687,492,.84)),
                          retry_point=retry_point, retry_label_cost=label_cost)
         return unknown
     if mark('payout', 438,246,701,351):
-        confirm = mark('confirm', 1040,711,1223,813,.83)
-        if not (confirm and mark('confirm_text', 513,337,1039,415)
-                and mark('x1', 673,439,963,521,.85) and mark('x2', 669,567,1004,669,.85)):
+        confirm = mark('confirm', 1040,711,1223,813,.76)
+        if not confirm:
+            return unknown
+        if not (mark('confirm_text', 513,337,1039,415) or _payout_confirm_ocr(frame, task)):
+            return unknown
+        x1_ok = mark('x1', 673,439,963,521,.85) or (
+            ''.join(w.text.lower() for w in _read(task, frame, (673,439,963,521))) == '消耗x30获取奖励')
+        x2_ok = mark('x2', 669,567,1004,669,.85) or (
+            ''.join(w.text.lower() for w in _read(task, frame, (669,567,1004,669))) == '消耗x60获取2倍奖励')
+        if not (x1_ok and x2_ok):
             return unknown
         texts = [tuple(w.text.lower() for w in _read(task, frame, roi))
                  for roi in ((761,451,941,508),(763,585,1013,640))]
@@ -510,9 +525,9 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE, *, edge_hit=None,
 
     if hit('combat_clock',870,140,999,214,.74):
         # 计时器仍在而目标或右侧 HUD 暂时漏检，不接管交互。
-        return Scene('battle') if combat.training_visible(frame, hit) else unknown
-    key = mark('interact', 896,504,986,628,.81) or mark('reward_f',896,504,986,628,.85)
-    if key and mark('take', 1021,505,1223,630,.84):
+        return Scene('battle') if combat.training_visible(frame, hit, task) else unknown
+    key = mark('interact', 896,504,986,628,.81) or mark('reward_f',896,504,986,628,.72)
+    if key and mark('take', 1021,505,1223,630,.73):
         return Scene('reward_prompt')
     if in_run:
         if key:
@@ -528,10 +543,10 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE, *, edge_hit=None,
             except (RuntimeError, AttributeError):
                 pass  # 无距离读数时仍复核标记，不将未知判定为近点。
         return view
-    if key and mark('start', 1021,505,1223,630,.86):
+    if key and mark('start', 1021,505,1223,630,.71):
         return Scene('open_prompt')
-    fee = mark('fee',1553,877,1808,964)
-    enter = mark('enter',1525,950,1817,1035,.83)
+    fee = mark('fee',1553,877,1808,964,.73)
+    enter = mark('enter',1525,950,1817,1035,.81)
     if fee or (enter and _entry_fee_ocr(frame, task)):
         return _difficulty(frame,task,hit,target,enter) if enter else unknown
     if locked_detail(frame, hit):

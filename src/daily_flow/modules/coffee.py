@@ -39,10 +39,10 @@ def _stage(frame, task):
 
 def _business(frame, find, task, *, expected=None):
     # 两个营业页共享标题和底部操作区。峰值营业只允许切到日常页。
-    daily = find('active', 64, 74, 296, 169)
-    peak = find('peak_tab', 311, 79, 518, 164, .87)
-    theory = find('stage', 526, 192, 841, 314)
-    peak_title = find('peak_title', 1232, 185, 1532, 305)
+    daily = find('active', 64, 74, 296, 169, .82)
+    peak = find('peak_tab', 311, 79, 518, 164, .84)
+    theory = find('stage', 526, 192, 841, 314, .84)
+    peak_title = find('peak_title', 1232, 185, 1532, 305, .84)
     if daily and not (peak or peak_title) and frame[101:142, 113:234, :3].mean() > 165:
         current = LAST if theory else _stage(frame, task)
         if expected is not None and current != expected:
@@ -59,7 +59,7 @@ def _business(frame, find, task, *, expected=None):
             return {'page': 'list', 'click': start, 'label': STAGES[current] + ' · 开始制作',
                     'level': current}
     if peak and peak_title and not (daily or theory) and expected is None:
-        tab = find('daily_tab', 95, 84, 274, 159)
+        tab = find('daily_tab', 95, 84, 274, 159, .82)
         if (tab and frame[105:138, 368:468, :3].mean() > 165
                 and frame[101:142, 113:234, :3].mean() < 70):
             return {'page': 'stage', 'click': tab, 'label': '切换至日常营业'}
@@ -74,13 +74,13 @@ def campaign_enabled(task):
 
 def _skip_result(frame, task, find):
     # 三按钮版紧框避开按钮右端菱形装饰(x≈764)，防止悬停高亮后被 OCR 误读成杂字；
-    # 两按钮版紧框覆盖左键「退出」文字，绝不触及中间「重新挑战」或右侧「领取奖励」。
+    # 两按钮版紧框覆盖左键「跳过」/「退出」文字，绝不触及中间「重新挑战」或右侧「领取奖励」。
     if not callable(getattr(task, 'ocr', None)):
         return None
     skip = find('skip', 520, 945, 752, 1040, .85)
     if skip:
         words = read_region_words(frame, task, 490, 956, 745, 1022)
-        if words == ('跳过并退出',):
+        if words in (('跳过并退出',), ('跳过',)):
             return skip
         return None
     exit_pt = find('exit', 616, 945, 795, 1040, .85)
@@ -89,6 +89,9 @@ def _skip_result(frame, task, find):
                  or read_region_words(frame, task, 490, 956, 795, 1022))
         if words == ('退出',):
             return exit_pt
+    for roi, center in (((560, 956, 820, 1022), (690, 989)), ((490, 956, 745, 1022), (620, 989))):
+        if read_region_words(frame, task, *roi) == ('跳过',):
+            return center
     return None
 
 
@@ -247,7 +250,7 @@ class Player:
 
         if self.campaign_level is not None and not campaign_enabled(task):
             return {'page': 'stuck', 'label': '已关闭下一关或调整领奖设置，停止自动连关'}
-        if find('complete', 839, 151, 1080, 244):
+        if find('complete', 839, 151, 1080, 244, .82):
             self.order = None
             if self.campaign_level is not None:
                 if not self.campaign_played or self.next_level is not None:
@@ -269,7 +272,7 @@ class Player:
                 return {'page': 'transition'}
             return result_view(frame, task, hit) or {'page': 'transition'}
 
-        if find('daily', 41, 24, 284, 102):
+        if find('daily', 41, 24, 284, 102, .80):
             self.entered = True
             self.order = None
             if self.campaign_level is not None:
@@ -375,8 +378,8 @@ class Player:
             return {'page': 'foam'}
         # 到店后仅响应同一行的 F 键与咖啡工坊图标、文字，不对其他交互提示按键。
         if not self.entered:
-            hint = find('enter_hint', 986, 526, 1170, 602)
-            key = hint and find('enter_key', 903, 529, 982, 600)
+            hint = find('enter_hint', 986, 526, 1170, 602, .76)
+            key = hint and find('enter_key', 903, 529, 982, 600, .75)
             if (key and abs(key[1]-hint[1]) <= 5 and 128 <= hint[0]-key[0] <= 141
                     and (frame[544:587, 1012:1147, :3].min(axis=2) > 175).sum() >= 175):
                 self.machine = key, hint

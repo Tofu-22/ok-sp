@@ -43,10 +43,10 @@ class CombatEntryTests(unittest.TestCase):
         for source in ('native', 'task', 'config'):
             with self.subTest(source=source):
                 task = module.CombatTask()
-                # 普攻、格挡、闪避、任意战斗模式默认开启；开场锁敌、无计时旧选项、后台实验和 Q/E 默认关闭。
-                for key in (ATTACK, *OPTIONAL.values(), module.ANY_COMBAT):
+                # 普攻、格挡、闪避、任意战斗模式与后台 PostMessage 默认开启；开场锁敌、无计时旧选项和 Q/E 默认关闭。
+                for key in (ATTACK, *OPTIONAL.values(), module.ANY_COMBAT, module.BG_INPUT):
                     self.assertIs(task.default_config[key], True)
-                for key in (LOCK_ONCE, SINGLE, module.BG_INPUT, '大招 Q', '技能 E'):
+                for key in (LOCK_ONCE, SINGLE, '大招 Q', '技能 E'):
                     self.assertIs(task.default_config[key], False)
                 if source == 'native':
                     task.executor.exit_after_task = True

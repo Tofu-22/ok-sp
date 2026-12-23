@@ -6,6 +6,7 @@ from ok.ui.qt.kit import icon
 from src import task_settings
 from src.daily_flow.actions import acquire_window_lease
 from src.daily_flow import battle_mode
+from src.daily_flow.journal import ActionJournal
 from src.daily_flow.modules import combat
 from src.daily_flow.modules.combat import ATTACK, LOCK_ONCE, OPTIONAL, SINGLE, run_combat
 
@@ -19,7 +20,7 @@ class CombatTask(BaseTask):
         super().__init__(*args, **kwargs)
         self.icon = icon('scan')
         self.name = '自动战斗'
-        self.description = '支持限时战斗与大世界/任务战斗。轻碰鼠标自动归位，切窗或手动按键自动让权恢复。按 F10 停止（空闲时可按 F10 开关常驻自动战斗）。'
+        self.description = '支持限时与大世界/任务战斗，后台不抢鼠标焦点，切窗/按键自动让权。按 F10 停止。'
         self.instructions = ('进入战斗后运行。默认长按左键普攻，看到时缓中央的化解或闪避提示时按一次右键或 Shift；'
                              'Q/E 默认交给游戏处理。切窗、遮挡或手动操作时自动松键让权并在恢复后继续；'
                              '按 F10 可停止当前战斗，或在空闲时一键开关「常驻自动战斗」。')
@@ -30,7 +31,7 @@ class CombatTask(BaseTask):
                                     TIMEOUT: 300})
         self.config_type[TIMEOUT] = {'min': 10, 'max': 900}
         if type(self) is CombatTask:  # 子类改完自身设置后再排；仅独立战斗任务添加以下两项。
-            self.default_config.update({ANY_COMBAT: True, BG_INPUT: False})
+            self.default_config.update({ANY_COMBAT: True, BG_INPUT: True})
             self.arrange_settings()
 
     def arrange_settings(self):
@@ -40,7 +41,7 @@ class CombatTask(BaseTask):
             descriptions={
                 **combat.DESCRIPTIONS,
                 ANY_COMBAT: '开启后可识别无倒计时的大世界、剧情与任务战斗。',
-                BG_INPUT: '尝试使用 PostMessage 后台派发键鼠，实验功能，实机未验证。',
+                BG_INPUT: '后台 PostMessage 战斗，全程不抢鼠标、不抢焦点。',
             },
             tips=combat.TIPS)
 
@@ -59,11 +60,18 @@ class CombatTask(BaseTask):
 
     def run(self):
         self.check_exit_policy()
+        journal = ActionJournal()
         with acquire_window_lease() as lease:
+            is_standalone = type(self) is CombatTask
+            if not is_standalone:
+                journal.assert_clear()
             use_bg = self.config.get(BG_INPUT, False) is True
-            native = self.executor.interaction.foreground_input(allow_pending=True, background=use_bg)
+            native = self.executor.interaction.foreground_input(
+                allow_pending=is_standalone,
+                background=use_bg,
+            )
             try:
-                result = self.run_flow(native, lease, None)
+                result = self.run_flow(native, lease, journal)
                 self.check_exit_policy()
                 self.info_set('结果', result)
             finally:

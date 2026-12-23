@@ -29,14 +29,14 @@ def _layout(frame, task, hit):
         return None
     if (frame[390:724:6, 540:1290:6, :3].min(axis=2) > 208).mean() > .79:
         return None
-    if not hit('coffee_complete', 839, 151, 1080, 244, .90):
+    if not hit('coffee_complete', 839, 151, 1080, 244, .82):
         return None
     if not hit('coffee_stars', 960, 216, 1138, 300, .83):
         # 速刷可能仅一星，仍必须看清标题和经营评分。按钮和费用另行独立确认。
         if not task or _read(frame, task, 820, 150, 1130, 316) != ('营业完成', '经营评分'):
             return None
     # 两种布局一起搜索，出现两个领取目标时由 unique_hit 拒绝。
-    claim = hit('coffee_claim', 1110, 945, 1496, 1040, .84)
+    claim = hit('coffee_claim', 1110, 945, 1496, 1040, .74)
     paid = hit('coffee_paid', 853, 520, 1067, 652, .85)
     if bool(claim) == bool(paid):
         return None

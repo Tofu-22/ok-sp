@@ -42,18 +42,20 @@ class 地产前台键鼠(只读):
         if og.executor.is_executor_thread():
             self._fresh_task = True
 
-    def _new_input(self, driver, **kwargs):
+    def _new_input(self, driver, *, force_refresh=False, **kwargs):
         from ok import og
+        from src import estate_live
         initial, self._fresh_task = self._fresh_task, False
+        need_refresh = initial or force_refresh or (estate_live._selected is None)
         capture = self.capture
-        if (initial and not _capture_ready(capture, self.hwnd_window)
+        if (need_refresh and not _capture_ready(capture, self.hwnd_window)
                 and (capture is None or getattr(og, 'device_manager', None) is not None)):
             capture = ensure_capture()
             self.capture = capture
             self.hwnd_window = getattr(capture, 'hwnd_window', self.hwnd_window)
-        return driver(capture, refresh=initial, **kwargs)
+        return driver(capture, refresh=need_refresh, **kwargs)
 
-    def foreground_input(self, *, allow_pending=False, no_steal_focus=False, background=False):
+    def foreground_input(self, *, allow_pending=False, no_steal_focus=False, background=False, refresh=False):
         from src.estate_live import LiveInput
         kwargs = {}
         if allow_pending:
@@ -62,7 +64,7 @@ class 地产前台键鼠(只读):
             kwargs['no_steal_focus'] = True
         if background:
             kwargs['background'] = True
-        return self._new_input(LiveInput, **kwargs)
+        return self._new_input(LiveInput, force_refresh=refresh, **kwargs)
 
     def estate_input(self):
         from src.estate_input import EstateInput

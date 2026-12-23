@@ -25,3 +25,19 @@ assert runner not in sys.modules
         result = subprocess.run([sys.executable, '-c', code], cwd=root,
                                 capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_gate_near_matches_high_y_coordinate_at_4k_margin(self):
+        from src.daily_flow.modules import training_targets
+        from src.daily_flow.modules.training_vision import Scene
+
+        def hit(name, x, y, r, b, threshold=.9):
+            if name == 'hud_h':
+                return (322, 40)
+            if name == 'training_gate_near' and x <= 702 < r and y <= 219 < b and threshold <= .76:
+                return (702, 219)
+            return None
+
+        self.assertEqual(
+            training_targets.recognize(None, None, hit, training_targets.EXERCISE),
+            Scene('gate_walk'),
+        )

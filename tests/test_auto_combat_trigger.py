@@ -120,7 +120,7 @@ class AutoCombatTriggerTaskTests(unittest.TestCase):
         self.assertIs(self.task.default_config[combat.OPTIONAL['parry']], True)
         self.assertIs(self.task.default_config[combat.OPTIONAL['dodge']], True)
         self.assertIs(self.task.default_config[self.module.ANY_COMBAT], True)
-        self.assertIs(self.task.default_config[self.module.BG_INPUT], False)
+        self.assertIs(self.task.default_config[self.module.BG_INPUT], True)
         self.assertEqual(self.task.default_config['大招 Q'], False)
         self.assertEqual(self.task.default_config['技能 E'], False)
 
@@ -178,7 +178,7 @@ class AutoCombatTriggerTaskTests(unittest.TestCase):
                 self.assertTrue(self.task.run())
             run_combat_mock.assert_called_once()
             self.task.executor.interaction.foreground_input.assert_called_once_with(
-                allow_pending=True, no_steal_focus=True, background=False,
+                allow_pending=True, no_steal_focus=True, background=True, refresh=True,
             )
             native.on_destroy.assert_called_once()
             lease.release.assert_called_once()
@@ -324,6 +324,71 @@ class ResilientLiveInputTests(unittest.TestCase):
                 driver.check()
         self.assertIsNotNone(INTERRUPTIONS.hard_stop)
         INTERRUPTIONS.clear()
+
+    def test_background_manual_override_only_checks_keys_when_game_foreground(self):
+        native = SimpleNamespace(is_background=True, is_child_session=False, target=20)
+        with patch('win32gui.GetForegroundWindow', return_value=999), \
+             patch('win32api.GetAsyncKeyState', return_value=0x8000):
+            self.assertFalse(combat._manual_override_active(native))
+        with patch('win32gui.GetForegroundWindow', return_value=20), \
+             patch('win32api.GetAsyncKeyState', side_effect=lambda k: 0x8000 if k == 87 else 0):
+            self.assertTrue(combat._manual_override_active(native))
+
+    def test_hotel_task_passes_non_none_journal_to_run_flow(self):
+        source = Path(__file__).resolve().parents[1] / 'src' / 'tasks' / 'CombatTask.py'
+        spec = importlib.util.spec_from_file_location('combat_task_journal_under_test', source)
+        combat_mod = importlib.util.module_from_spec(spec)
+
+        class _FakeBaseTask:
+            def __init__(self):
+                self.default_config = {}
+                self.config_type = {}
+                self.config = {}
+                self.executor = SimpleNamespace(exit_after_task=False, interaction=Mock())
+                self.exit_after_task = False
+                self.log_warning = Mock()
+                self.info_set = Mock()
+
+        doubles = {
+            'ok': SimpleNamespace(BaseTask=_FakeBaseTask),
+            'ok.ui.qt.kit': SimpleNamespace(icon=lambda name: name),
+            'ok.task.exceptions': SimpleNamespace(TaskDisabledException=FakeTaskDisabled),
+        }
+        with patch.dict(sys.modules, doubles):
+            spec.loader.exec_module(combat_mod)
+
+        class _FakeHotelTask(combat_mod.CombatTask):
+            def run_flow(self, native, lease, journal):
+                self.seen_journal = journal
+                journal.assert_clear()
+                return 'hotel ok'
+
+        task = _FakeHotelTask()
+        native = SimpleNamespace(hwnd_window=SimpleNamespace(visible_monitors=[]))
+        native.hwnd_window.visible_monitors.append(native)
+        task.executor.interaction.foreground_input.return_value = native
+        lease = Mock()
+        lease.__enter__ = Mock(return_value=lease)
+        lease.__exit__ = Mock(return_value=False)
+        with patch.object(combat_mod, 'acquire_window_lease', return_value=lease), \
+             patch.object(combat_mod.ActionJournal, 'assert_clear') as assert_clear:
+            task.run()
+        self.assertIsNotNone(task.seen_journal)
+        self.assertGreaterEqual(assert_clear.call_count, 2)
+
+    def test_foreground_input_refresh_rebinds_when_selected_is_none(self):
+        from src import windows as win_mod
+        interaction = object.__new__(win_mod.地产前台键鼠)
+        interaction.capture = Mock()
+        interaction._new_input = Mock(return_value='native')
+        interaction.foreground_input(allow_pending=True, no_steal_focus=True, background=True, refresh=True)
+        interaction._new_input.assert_called_once_with(
+            live.LiveInput,
+            force_refresh=True,
+            allow_pending=True,
+            no_steal_focus=True,
+            background=True,
+        )
 
 
 if __name__ == '__main__':

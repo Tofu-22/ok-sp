@@ -157,6 +157,110 @@ class AlignerTests(unittest.TestCase):
         a.moved(('d', 980), nav.ALIGN_SECONDS-1)
         self.assertIn('秒', a.check('align', ('d', 960), nav.ALIGN_SECONDS))
 
+    def test_location_ocr_fallback_allows_map_travel(self):
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        frame[980:996, 1590:1640] = 235
+        mapping = {'coffee_nav_map': (1457, 61), 'coffee_nav_pin': (146, 269),
+                   'coffee_nav_travel': (1618, 988)}
+
+        def hit(key, x, y, r, b, threshold=.9):
+            return mapping.get(key)
+
+        class _Word:
+            def __init__(self, name, x, y):
+                self.name, self.x, self.y, self.width, self.height = name, x, y, 20, 20
+
+        task = type('_Task', (), {'ocr': lambda self, frame=None, **kw: [_Word('爵区莫戈街临河区', 10, 10)]})()
+        self.assertEqual(nav.step(frame, task, hit), ('travel', (1618, 988)))
+
+
+@unittest.skipIf(np is None, '需要 NumPy')
+class CoffeeSkipAndRetryTests(unittest.TestCase):
+    def test_skip_result_recognizes_two_button_skip_ocr(self):
+        from src.daily_flow.modules import coffee
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+
+        class _Word:
+            def __init__(self, name):
+                self.name, self.x, self.y, self.width, self.height = name, 10, 10, 20, 20
+
+        task = type('_Task', (), {'ocr': lambda self, frame=None, **kw: [_Word('跳过')]})()
+        self.assertEqual(coffee._skip_result(frame, task, lambda *a, **kw: None), (690, 989))
+
+    def test_coffee_beans_retries_and_recheck_miss_recovers(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from src.daily_flow import activities
+
+        # 1) beans / 果香型 retries >= 3 times before timing out
+        now = [0.0]
+        clicks = []
+        beans_state = {'page': 'beans', 'click': (1506, 277), 'label': '果香型', 'cards': ('fruit',)}
+
+        class _Player:
+            def step(self, frame, task, hit):
+                return beans_state
+
+            def after_click(self, state, task):
+                pass
+
+        task = SimpleNamespace(
+            config={'领取次数': 0, '通关后进入下一关': False, '当前关为末关': False, '末关额外次数': 0, '总超时（秒）': 120},
+            executor=SimpleNamespace(
+                feature_set=SimpleNamespace(check_size=lambda f: True, feature_exists=lambda k: True),
+                method=SimpleNamespace(hwnd_window=SimpleNamespace(hwnd=100)),
+            ),
+            info_set=Mock(),
+            next_frame=lambda: np.zeros((1080, 1920, 3), np.uint8),
+            sleep=lambda s: now.__setitem__(0, now[0] + s),
+        )
+        native = SimpleNamespace(
+            size=(1920, 1080), target=100, hwnd_window=task.executor.method.hwnd_window,
+            point=None, check=lambda: None,
+            click_client=lambda name, pt, guard: clicks.append((name, pt)),
+        )
+        lease = SimpleNamespace(assert_valid=lambda: None)
+        journal = SimpleNamespace(assert_clear=lambda: None, coffee_reward=lambda: SimpleNamespace(has_pending=lambda: False))
+        with patch.object(activities, 'monotonic', side_effect=lambda: now[0]), \
+             patch.object(activities, 'check_task_runtime'), \
+             patch('src.daily_flow.modules.activity_nav.observe', return_value=None), \
+             patch.object(activities, 'FrameGate', return_value=SimpleNamespace(accept=lambda r, ex, client_size=None: r)):
+            msg = activities.run_activity(task, native, lease, journal, 'coffee', _Player, ())
+        self.assertGreaterEqual(len(clicks), 4)
+        self.assertIn('已重试 3 次', msg)
+
+        # 2) transient transition frame in coffee_guard raises _CoffeeRecheckMiss and recovers
+        seq = [beans_state, beans_state, {'page': 'transition'}, beans_state, beans_state, beans_state, {'page': 'unknown'}]
+        idx = [0]
+        now[0] = 0.0
+        clicks2 = []
+
+        class _Player2:
+            def step(self, frame, task, hit):
+                i = min(idx[0], len(seq) - 1)
+                idx[0] += 1
+                return seq[i]
+
+            def after_click(self, state, task):
+                pass
+
+        def click_with_guard(name, pt, guard):
+            native2.point = pt
+            guard()
+            clicks2.append(pt)
+
+        native2 = SimpleNamespace(
+            size=(1920, 1080), target=100, hwnd_window=task.executor.method.hwnd_window,
+            point=None, check=lambda: None, click_client=click_with_guard,
+        )
+        with patch.object(activities, 'monotonic', side_effect=lambda: now[0]), \
+             patch.object(activities, 'check_task_runtime'), \
+             patch('src.daily_flow.modules.activity_nav.observe', return_value=None), \
+             patch.object(activities, 'FrameGate', return_value=SimpleNamespace(accept=lambda r, ex, client_size=None: r)):
+            msg2 = activities.run_activity(task, native2, lease, journal, 'coffee', _Player2, ())
+        self.assertEqual(clicks2, [(1506, 277)])
+        self.assertIn('未确认活动画面', msg2)
+
 
 if __name__ == '__main__':
     unittest.main()
