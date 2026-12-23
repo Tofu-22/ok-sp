@@ -106,7 +106,7 @@ def cards_action(frame, task, *, selected_x=None, pending_kind=None, team=None, 
     # 金边闪烁时单列高光可超过半数行。冲突检查要求横向相邻的白光，
     # 确认仍须同一目标两边都发亮，兼容缩放后的细白线。
     edges = [light(x, 270, r, 403) for x, r in (
-        (322, 366), (651, 690), (784, 812), (1111, 1139), (1237, 1268), (1571, 1606))]
+        (322, 366), (651, 690), (784, 812), (1111, 1139), (1237, 1268), (1558, 1606))]
     if kind == '礼宾卡':
         white = [edge > 220 for edge in edges]
         bright = [mask.any(axis=1).sum() for mask in white]

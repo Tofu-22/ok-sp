@@ -257,3 +257,15 @@ class HotelCardsTests(unittest.TestCase):
             self.assertEqual(self.action(frame, '礼宾卡')[1][0], 1416)
             scorer.return_value.index = 1
             self.assertEqual(self.action(frame, '礼宾卡')[1][0], 506)
+
+    def test_card_3_right_border_at_4k_position_confirms(self):
+        frame = self.screen('礼宾卡', selected=False)
+        frame[270:403, 1246:1250] = 235
+        frame[270:403, 1565:1570] = 235
+        frame[958:1016, 1560:1870] = (186, 218, 238)
+        frame[976:1000, 1679:1699] = 28
+        self.words.return_value = ('查看礼宾卡',)
+        self.labels[hotel_special.ROOM_TITLE] = ('礼宾卡选择',)
+        self.labels[hotel_special.CHOICE_LABEL] = ('F', '确认')
+        self.assertEqual(hotel_cards.cards_action(frame, self.task, selected_x=1416),
+                         ('确认礼宾卡', hotel_cards.CHOICE_CONFIRM))

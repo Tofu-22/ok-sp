@@ -523,3 +523,47 @@ class TrainingScrollTests(unittest.TestCase):
         self.assertEqual(sent, 1)
         self.mouse.scroll.assert_called_once_with(0, -1)
         self.assertEqual(self.native._click_tol, 0)
+
+    def test_hotel_turn_step_cursor_settle_retry_and_ue_recenter_tolerance(self):
+        self.mouse.position = (1210, 665)  # client (960, 540)
+        seq = iter([
+            (1210, 665), (1230, 665), (1230, 665),
+            (1230, 665), (1230, 665),
+        ])
+        with (patch.object(live.win32gui, 'ScreenToClient', side_effect=lambda _, p: (p[0] - 250, p[1] - 125)),
+              patch.object(live.win32gui, 'GetCursorPos', side_effect=lambda: next(seq)),
+              patch.object(live.win32api, 'mouse_event') as mouse_event):
+            self.assertEqual(self.native.hotel_turn_step(40, self.guard), 'turned')
+            mouse_event.assert_called_once()
+        self.owner.return_value = 99
+        with (patch.object(live.win32gui, 'ScreenToClient', side_effect=lambda _, p: (p[0] - 250, p[1] - 125)),
+              patch.object(live.win32api, 'mouse_event') as mouse_event):
+            with self.assertRaisesRegex(RuntimeError, '遮挡'):
+                self.native.hotel_turn_step(40, self.guard)
+            mouse_event.assert_not_called()
+        self.owner.return_value = 42
+        self.mouse.position = (250 + 1900, 125 + 540)
+        with (patch.object(live.win32gui, 'ScreenToClient', side_effect=lambda _, p: (p[0] - 250, p[1] - 125)),
+              patch.object(self.native, 'move', side_effect=lambda *_: setattr(self.mouse, 'position', (250 + 960, 125 + 540))),
+              patch.object(live.win32api, 'mouse_event') as mouse_event):
+            self.assertEqual(self.native.hotel_turn_step(40, self.guard), 'turned')
+            mouse_event.assert_called_once()
+
+    def test_hotel_pitch_chunks_vertical_move_and_enforces_bounds_and_occlusion(self):
+        self.mouse.position = (250 + 960, 125 + 540)
+        for bad in (0, 601, -601, 1.5, True):
+            with self.subTest(bad=bad):
+                with self.assertRaises(RuntimeError):
+                    self.native.hotel_pitch(bad, self.guard)
+        with (patch.object(live.win32gui, 'ScreenToClient', side_effect=lambda _, p: (p[0] - 250, p[1] - 125)),
+              patch.object(live.win32api, 'mouse_event') as mouse_event):
+            self.assertEqual(self.native.hotel_pitch(-150, self.guard), 'pitched')
+            dys = [c.args[2] for c in mouse_event.call_args_list]
+            self.assertEqual(sum(dys), -150)
+            self.assertTrue(all(c.args[1] == 0 and -60 <= c.args[2] < 0 for c in mouse_event.call_args_list))
+        self.owner.return_value = 99
+        with (patch.object(live.win32gui, 'ScreenToClient', side_effect=lambda _, p: (p[0] - 250, p[1] - 125)),
+              patch.object(live.win32api, 'mouse_event') as mouse_event):
+            with self.assertRaisesRegex(RuntimeError, '遮挡'):
+                self.native.hotel_pitch(-150, self.guard)
+            mouse_event.assert_not_called()

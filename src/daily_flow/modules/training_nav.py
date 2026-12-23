@@ -8,13 +8,13 @@ from src.daily_flow.modules.training_run import Scene, TrainingSkip, authorized
 
 def navigation_scene(frame, task, features, hit):
     if hit('roam', 290, 191, 497, 281, .90):
-        point = hit('training_nav_tab', 547, 200, 775, 276, .90)
+        point = hit('training_nav_tab', 547, 200, 775, 276, .80)
         if (point and hit('foot', 215, 732, 352, 880, .90)
                 and frame[225:255, 251:295, :3].mean() > 135
                 and frame[225:255, 540:600, :3].mean() < 55):
             return Scene('roam', point)
         return Scene()
-    if not (hit('menu_anchor',250,255,475,355,.84) or hit('hud_h',310,25,365,88,.84)):
+    if not (hit('menu_anchor',250,255,475,355,.80) or hit('hud_h',310,25,365,88,.75)):
         return Scene()
     current = read_pc(frame, task, features, 'roam')
     if current.page == HOME:

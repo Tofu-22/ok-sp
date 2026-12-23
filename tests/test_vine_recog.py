@@ -124,6 +124,34 @@ class RecognitionTests(unittest.TestCase):
         frame[742:809, 530:625] = 240
         self.assertIsNone(recog.read_hand(frame, _hit(cards)))
 
+    def test_raised_card_skips_thin_cuff_glare_above_true_top(self):
+        cards = CARDS[:8]
+        frame = _frame(cards, (1,))
+        x = recog._slot_x(8, 1)
+        # 在抬起牌顶 (y=742) 上方 y=727..731 画一条 4 行亮斑，中间 y=731..741 为暗缝。
+        frame[727:731, x-16+52:x-16+83] = 240
+        self.assertEqual(recog.read_hand(frame, _hit(cards, (1,))), (cards, (1,)))
+
+    def test_depleted_deck_six_card_centered_hand(self):
+        from src.daily_flow.activities import point_allowed
+        cards = tuple('tG 9B 9G 5B 4G 2R'.split())
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        for i, card in enumerate(cards):
+            x = recog._slot_x(6, i)
+            frame[809:974, x-16:x+79] = 240
+            frame[879:919, x+26:x+62] = COLORS[card[1]]
+            _corner(frame, x, card[0], False)
+            self.assertTrue(point_allowed('vine', 'hand', (recog.card_center_x(6, i), 965)))
+
+        def hit6(name, left, top, right, bottom, threshold):
+            x = left + 33
+            for i, card in enumerate(cards):
+                if recog._slot_x(6, i) == x and name == 'r' + card[0]:
+                    return x, top + 28
+            return None
+
+        self.assertEqual(recog.read_hand(frame, hit6, 6), (cards, ()))
+
     def test_reject_wrong_target_other_changes_and_ambiguous_pixels(self):
         cards = CARDS[:8]
         before = _state(cards, (), (0, 1), (581, 965))

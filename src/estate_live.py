@@ -416,24 +416,42 @@ class LiveInput(PynputInteraction):
                 raise RuntimeError('鼠标所在位置被其他窗口遮挡，未调整视角')
             return pos, x
 
-        for i, chunk in enumerate(chunks):
+        def stable_cursor(retries=3):
             pos, x = inspect_cursor()
+            for _ in range(retries):
+                actual, actual_x = inspect_cursor()
+                if near(actual, pos):
+                    return actual, actual_x
+                pos, x = actual, actual_x
+                time.sleep(.03)
+            actual, actual_x = inspect_cursor()
+            if near(actual, pos):
+                return actual, actual_x
+            raise RuntimeError('校验期间鼠标位置变化超过 5 像素，未调整视角')
+
+        for i, chunk in enumerate(chunks):
+            pos, x = stable_cursor()
             if not 0 <= x + chunk < w:
                 launch = (w // 4 if chunk > 0 else (w * 3) // 4, h // 2)
                 dest = win32gui.ClientToScreen(self.target, launch)
                 if (self.capture.hwnd_window is not self.hwnd_window
                         or tuple(self.capture.get_abs_cords(*launch)) != dest):
                     raise RuntimeError('鼠标回中坐标核对失败，未调整视角')
-                if not near(inspect_cursor()[0], pos) or win32gui.WindowFromPoint(dest) != self.target:
-                    raise RuntimeError('鼠标位置变化或回中点被遮挡，未调整视角')
-                self.move(*launch)
-                pos, x = inspect_cursor()
-                if not near(pos, dest):
+                if win32gui.WindowFromPoint(dest) != self.target:
+                    raise RuntimeError('回中点被其他窗口遮挡，未调整视角')
+                moved = False
+                for attempt in range(2):
+                    self.move(*launch)
+                    pos, x = inspect_cursor()
+                    if near(pos, dest) or 0 <= x + chunk < w:
+                        moved = True
+                        break
+                    if attempt == 0:
+                        time.sleep(.03)
+                if not moved:
                     raise RuntimeError('鼠标回中未确认，未继续调整视角')
 
-            actual, actual_x = inspect_cursor()
-            if not near(actual, pos):
-                raise RuntimeError('校验期间鼠标位置变化超过 5 像素，未调整视角')
+            actual, actual_x = stable_cursor()
             if not 0 <= actual_x + chunk < w:
                 return 'edge_retry'
             if win32gui.WindowFromPoint((actual[0] + chunk, actual[1])) != self.target:
@@ -449,6 +467,85 @@ class LiveInput(PynputInteraction):
         if type(step) is not int or step == 0 or abs(step) > 60 or not supported_size(self.size):
             raise RuntimeError('旅馆行进微调步长或尺寸不明')
         return self.hotel_turn_step(step, guard)
+
+    def hotel_pitch(self, dy, guard):
+        """旅馆扫视未见门标时的有界俯仰调整（|dy| <= 600，按 1080p 缩放分块）。"""
+        if type(dy) is not int or dy == 0 or abs(dy) > 600 or not supported_size(self.size):
+            raise RuntimeError('旅馆俯仰步长或尺寸不明')
+        import win32con
+        w, h = self.size
+        scaled = round(dy * h / 1080)
+        if scaled == 0:
+            scaled = 1 if dy > 0 else -1
+        max_chunk = max(1, round(60 * h / 1080))
+        sign = 1 if scaled > 0 else -1
+        remaining = abs(scaled)
+        chunks = []
+        while remaining > 0:
+            part = min(remaining, max_chunk)
+            chunks.append(sign * part)
+            remaining -= part
+        self.point = None
+
+        def near(first, second):
+            return all(abs(a - b) <= 5 for a, b in zip(first, second))
+
+        def inspect_cursor():
+            guard()
+            self.clickable()
+            pos = win32gui.GetCursorPos()
+            x, y = win32gui.ScreenToClient(self.target, pos)
+            if not (0 <= x < w and 0 <= y < h):
+                raise RuntimeError('鼠标已离开游戏客户区，未调整俯仰')
+            if win32gui.WindowFromPoint(pos) != self.target:
+                raise RuntimeError('鼠标所在位置被其他窗口遮挡，未调整俯仰')
+            return pos, y
+
+        def stable_cursor(retries=3):
+            pos, y = inspect_cursor()
+            for _ in range(retries):
+                actual, actual_y = inspect_cursor()
+                if near(actual, pos):
+                    return actual, actual_y
+                pos, y = actual, actual_y
+                time.sleep(.03)
+            actual, actual_y = inspect_cursor()
+            if near(actual, pos):
+                return actual, actual_y
+            raise RuntimeError('校验期间鼠标位置变化超过 5 像素，未调整俯仰')
+
+        for i, chunk in enumerate(chunks):
+            pos, y = stable_cursor()
+            if not 0 <= y + chunk < h:
+                launch = (w // 2, (h * 3) // 4 if chunk < 0 else h // 4)
+                dest = win32gui.ClientToScreen(self.target, launch)
+                if (self.capture.hwnd_window is not self.hwnd_window
+                        or tuple(self.capture.get_abs_cords(*launch)) != dest):
+                    raise RuntimeError('鼠标回中坐标核对失败，未调整俯仰')
+                if win32gui.WindowFromPoint(dest) != self.target:
+                    raise RuntimeError('回中点被其他窗口遮挡，未调整俯仰')
+                moved = False
+                for attempt in range(2):
+                    self.move(*launch)
+                    pos, y = inspect_cursor()
+                    if near(pos, dest) or 0 <= y + chunk < h:
+                        moved = True
+                        break
+                    if attempt == 0:
+                        time.sleep(.03)
+                if not moved:
+                    raise RuntimeError('鼠标回中未确认，未继续调整俯仰')
+
+            actual, actual_y = stable_cursor()
+            if not 0 <= actual_y + chunk < h:
+                return 'edge_retry'
+            if win32gui.WindowFromPoint((actual[0], actual[1] + chunk)) != self.target:
+                raise RuntimeError('俯仰落点被其他窗口遮挡，未调整俯仰')
+            win32api.mouse_event(win32con.MOUSEEVENTF_MOVE, 0, chunk, 0, 0)
+            guard()
+            if i + 1 < len(chunks):
+                time.sleep(.016)
+        return 'pitched'
 
     def _turn_relative(self, step, guard):
         if not supported_size(self.size):

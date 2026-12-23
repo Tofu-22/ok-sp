@@ -79,6 +79,18 @@ class VineShopTest(unittest.TestCase):
         self.native.click_client.assert_called_once()
         self.assertFalse(self.journal.has_pending())
 
+    def test_4k_shop_empty_slot_threshold(self):
+        orig_hit = self.hit
+        def hit_scored(name, x, y, r, b, threshold=.9):
+            if name == 'vine_shop_empty' and self.phase == 'empty':
+                return (x+100, 623) if (x, y) in ((592, 522), (1132, 522)) and threshold <= .8463 else None
+            return orig_hit(name, x, y, r, b, threshold)
+        with patch.object(self, 'hit', side_effect=hit_scored):
+            self.assertEqual(self.run_shop(('offer',30),('offer',30),('banner',('同族1级','50','6')),
+                                           ('banner',('同族2级','65','9')),('empty',27),('empty',27)),
+                             {'同族': (65, 9)})
+        self.assertFalse(self.journal.has_pending())
+
     def test_unauthorized_low_clues_wrong_card_price_or_missing_ledger_skips(self):
         self.task.config.clear()
         self.assertEqual(self.run_shop(('offer',30),('offer',30)),{})

@@ -116,3 +116,28 @@ class ReturnTests(TestCase):
             names.add(name)
             self.assertIsNone(view())
             names.remove(name)
+
+    def test_4k_downscaled_list_and_map_thresholds(self):
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        frame[225:255, 540:600, :3] = 170
+        frame[975:1000, 1460:1540, :3] = 200
+        scores = {'training_heading': (0.9403, (664, 239)), 'todo_training': (0.8931, (117, 66))}
+        def hit(name, x, y, r, b, threshold=.90):
+            item = scores.get(name)
+            return item[1] if item and item[0] >= threshold else None
+        self.assertEqual(training_return.recognize(frame, self.task, None, hit), ('list', None))
+        scores['todo_training'] = (0.75, (117, 66))
+        self.assertIsNone(training_return.recognize(frame, self.task, None, hit))
+
+        scores = {
+            'training_travel_cost': (0.8292, (1626, 911)),
+            'training_travel': (0.8240, (1624, 986)),
+            'training_direct_left': (0.9894, (1441, 987)),
+            'training_direct_right': (0.9874, (1819, 987)),
+        }
+        self.assertEqual(training_return.recognize(frame, self.task, None, hit), ('map', None))
+        scores['training_travel'] = (0.72, (1624, 986))
+        self.assertIsNone(training_return.recognize(frame, self.task, None, hit))
+        scores['training_travel'] = (0.8240, (1624, 986))
+        scores['training_travel_cost'] = (0.72, (1626, 911))
+        self.assertIsNone(training_return.recognize(frame, self.task, None, hit))

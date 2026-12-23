@@ -221,3 +221,29 @@ class FreeSouvenirTests(TestCase):
         self.assertIsNone(self.read())
         self.select()
         self.assertIsNone(self.read())
+
+    def test_has_modal_ignores_ascii_noise_and_blocks_chinese_titles(self):
+        self.select()
+        with patch.dict(self.labels, {special.MODAL_TITLE: ('itt',)}):
+            self.assertEqual(self.read(), ('确认纪念品', special.CHOICE_CONFIRM))
+        with patch.dict(self.labels, {special.MODAL_TITLE: ('确认提示',)}):
+            self.assertIsNone(self.read())
+
+    def test_keycap_f_unscaled_ocr_fallback_and_cost_guard(self):
+        self.select()
+        self.labels[(1660, 955, 1790, 1019)] = ('确认',)
+        self.labels[(1670, 968, 1712, 1008)] = ()
+        self.task.ocr = lambda frame, threshold=0.6, **kw: [SimpleNamespace(name='F')]
+        self.assertEqual(self.read(), ('确认纪念品', special.CHOICE_CONFIRM))
+        with patch.dict(self.labels, {special.CHOICE_COST: ('60',)}):
+            self.assertIsNone(self.read())
+
+    def test_souvenir_card_3_right_border_at_4k_position(self):
+        self.frame[270:403, :] = 0
+        self.frame[270:403, 1246:1252] = 235
+        self.frame[270:403, 1565:1570] = 235
+        self.frame[960:1016, 1580:1848] = (190, 220, 240)
+        self.frame[976:1000, 1679:1699] = 28
+        self.labels[(1660, 955, 1790, 1019)] = ('F', '确认')
+        self.assertEqual(special.free_souvenir(self.frame, self.task, selected_x=special.SOUVENIR_CENTERS[2][0]),
+                         ('确认纪念品', special.CHOICE_CONFIRM))

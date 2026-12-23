@@ -30,11 +30,11 @@ def recognize(frame, task, features, hit):
         return None
 
     # 地图要有三十精力的完整价格栏，且两种互斥的底栏只允许出现一种。
-    if hit('training_travel_cost', 1482, 851, 1779, 962, .86):
+    if hit('training_travel_cost', 1482, 851, 1779, 962, .76):
         nearby = hit('training_nearby', 1396, 940, 1595, 1032, .85)
         track = hit('training_track', 1664, 940, 1842, 1032, .85)
         if nearby or track:
-            if nearby and track and not hit('training_travel', 1490, 932, 1793, 1035, .84):
+            if nearby and track and not hit('training_travel', 1490, 932, 1793, 1035, .76):
                 return 'map', None
             return None
         return ('map', None) if training_targets.direct(frame, hit) else None
@@ -48,7 +48,7 @@ def recognize(frame, task, features, hit):
             return 'detail', None
         return None
     if hit('training_heading', 560, 182, 784, 290):
-        if (hit('todo_training', 26, 24, 222, 110)
+        if (hit('todo_training', 26, 24, 222, 110, .80)
                 and frame[225:255, 540:600, :3].mean() > 135):
             return 'list', None
         return None

@@ -23,7 +23,7 @@ def direct(frame, hit):
     # 「前往 / 追踪」与「快速移动」在同一底栏。只接受完整的一枚长按钮。
     if indirect(hit):
         return None
-    button = hit('training_travel', 1490, 932, 1793, 1035, .84)
+    button = hit('training_travel', 1490, 932, 1793, 1035, .76)
     if (button and hit('training_direct_left', 1385, 943, 1496, 1040, .78)
             and hit('training_direct_right', 1755, 942, 1888, 1040, .78)
             and (frame[975:1000, 1460:1540, :3].min(axis=2) > 153).mean() > .80):
@@ -45,7 +45,7 @@ def recognize(frame, task, hit, target):
             return Scene(*step, _balance(task,frame,1571))
         return Scene()
 
-    if hit('training_travel_cost', 1482,851,1779,962,.86):
+    if hit('training_travel_cost', 1482,851,1779,962,.76):
         point = direct(frame, hit)
         if point:
             marker = _MAP_TEMPLATES.get(target)
@@ -54,7 +54,7 @@ def recognize(frame, task, hit, target):
                 return Scene('travel',point)
         return Scene()
 
-    if hit('hud_h',310,25,365,88,.84):
+    if hit('hud_h',310,25,365,88,.75):
         # 传送后只允许朝正前方的同名、同分类标记短距离接近。
         if target == EXERCISE and any(
                 hit('training_'+key,641,221,1055,473,.76)

@@ -836,3 +836,106 @@ class HotelFlowTests(unittest.TestCase):
         msg, actions = self.simulate(frames, count=1)
         self.assertEqual(actions, ['w'])
         self.assertIn('非免费', msg)
+
+    def test_boss_objective_matches_regular_hotel_objective(self):
+        import numpy as np
+        frame = np.full((1080, 1920, 3), 25, dtype=np.uint8)
+        boss = hotel.BossObjective(SimpleNamespace())
+        with (patch.object(hotel, 'monotonic', return_value=1.0),
+              patch.object(hotel, '_read', return_value=('击败所有敌人：0/6',))):
+            self.assertTrue(boss(frame))
+        with (patch.object(hotel, 'monotonic', return_value=1.0),
+              patch.object(hotel, '_read', return_value=('未知提示',))):
+            self.assertFalse(hotel.BossObjective(SimpleNamespace())(frame))
+
+    def test_walk_side_strafe_stops_on_hud_change(self):
+        import numpy as np
+        frame1 = np.full((1080, 1920, 3), 20, dtype=np.uint8)
+        rng = np.random.RandomState(1)
+        frame1[108:281, 30:395] = rng.randint(40, 220, (173, 365, 3), dtype=np.uint8)
+        frame1[280:335, 20:510] = rng.randint(40, 220, (55, 490, 3), dtype=np.uint8)
+        frame2 = frame1.copy()
+        frame2[108:281, 30:395] = 0
+        track = hotel.hotel_door.DoorTrack(compensate=True)
+        track.hud = tuple(line[4:-4, 4:-4] for line in track._hud(frame1))
+        recorded = {}
+        def fake_keys(keys, duration, guard, release_when=None):
+            recorded['keys'] = keys
+            recorded['duration'] = duration
+            recorded['r1'] = release_when()
+            recorded['r2'] = release_when()
+        native = SimpleNamespace(
+            size=(1920, 1080),
+            capture=SimpleNamespace(get_frame_for_probe=Mock(side_effect=[frame1, frame2])),
+            activity_keys=fake_keys,
+        )
+        with patch.object(hotel, 'FrameGate', return_value=SimpleNamespace(accept=lambda f, **kw: f)):
+            reason = hotel._walk(native, lambda: None, track, ('横移对准门洞', 'd'), 0.28, side='d')
+        self.assertEqual(recorded['keys'], ('w', 'd'))
+        self.assertAlmostEqual(recorded['duration'], 0.28)
+        self.assertFalse(recorded['r1'])
+        self.assertTrue(recorded['r2'])
+        self.assertIn('房号', reason)
+
+    def test_scan_triggers_hotel_pitch_once_at_scan_8(self):
+        frames = [scene('seen', (1, 8), 'I')] * 40 + [scene('paid')] * 4
+        index = 0
+        now = [0.0]
+        pitch_calls = []
+        scan_count = [0]
+
+        def next_frame():
+            nonlocal index
+            frame = frames[min(index, len(frames) - 1)]
+            index += 1
+            return frame
+
+        def sleep(seconds):
+            now[0] += seconds
+
+        task = SimpleNamespace(
+            config={},
+            executor=SimpleNamespace(feature_set=object(), method=SimpleNamespace(hwnd_window=SimpleNamespace(hwnd=1))),
+            next_frame=next_frame,
+            sleep=sleep,
+            check_exit_policy=lambda: None,
+            info_set=lambda *a: None,
+        )
+        native = SimpleNamespace(
+            target=1,
+            size=(1920, 1080),
+            hwnd_window=task.executor.method.hwnd_window,
+            check=lambda: None,
+            send_reward_esc=lambda check: None,
+            hotel_scroll=lambda check, n, verify: n,
+            click_client=lambda label, point, check: None,
+            activity_keys=lambda *a, **kw: None,
+            hotel_turn=lambda d, check: 'turned',
+            hotel_turn_step=lambda step, check: (scan_count.__setitem__(0, scan_count[0] + 1) or 'turned'),
+            hotel_pitch=lambda dy, check: (pitch_calls.append(dy) or 'pitched'),
+        )
+        patches = [
+            patch.object(hotel, 'FrameGate', return_value=SimpleNamespace(accept=lambda f, *a, **kw: f)),
+            patch.object(hotel, 'monotonic', side_effect=lambda: now[0]),
+            patch.object(hotel, 'check_key_runtime'),
+            patch.object(hotel.battle_mode, 'available', return_value=True),
+            patch.object(hotel.battle_mode, 'ensure_simple'),
+            patch.object(hotel.battle_mode, 'classify', return_value=('in_combat', None)),
+            patch.object(hotel.hotel_entry, 'entry_action', return_value=None),
+            patch.object(hotel.hotel_entry, 'room_start', return_value=False),
+            patch.object(hotel.hotel_cards, 'cards_action', return_value=None),
+            patch.object(hotel.hotel_door, 'room_evidence', side_effect=lambda f, *a: f[1:]),
+            patch.object(hotel.hotel_door, 'room_prompt', side_effect=lambda f, *a, **kw: f[0] == 'seen'),
+            patch.object(hotel.hotel_door, 'door_action', return_value=None),
+            patch.object(hotel.hotel_special, 'stop_reason', side_effect=lambda f, *a: '非免费，停止' if f[0] == 'paid' else None),
+            patch.object(hotel.combat, 'Player', return_value=SimpleNamespace(step=lambda f, *a: {'page': 'unknown'})),
+        ]
+        for p in patches:
+            p.start()
+        try:
+            hotel.run_hotel(task, native, SimpleNamespace(assert_valid=lambda: None), SimpleNamespace(assert_clear=lambda: None))
+        finally:
+            for p in reversed(patches):
+                p.stop()
+        self.assertEqual(pitch_calls, [-300])
+        self.assertEqual(scan_count[0], hotel.MAX_SCANS)

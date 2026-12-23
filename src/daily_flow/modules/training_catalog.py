@@ -39,7 +39,7 @@ def list_target(frame, hit, target):
         return None
     # 左栏在选择末端分类时整体上移，活动花饰必须和当前分类文字在同一行。
     tab_key, base_y, titles = _TABS[group]
-    tab = find(tab_key, 267, base_y-70, 462, base_y+37)
+    tab = find(tab_key, 267, base_y-70, 462, base_y+37, .76)
     active = find('catalog_active', 244, 280, 303, 830, .82)
     if not tab or not active:
         return None
@@ -64,7 +64,7 @@ def list_target(frame, hit, target):
     # 播放记录 090354 第 2100 帧：潜质探索最后一项滚动后上移约 76 像素。
     # 按实际标题定位同列卡片，不能在未露出的底部按钮位置盲点。
     x = 871 + 379*(index%3)
-    title = find(titles[index], x-141, 287, x+51, 785, .85)
+    title = find(titles[index], x-141, 287, x+51, 785, .78)
     if not title:
         return None
     button_y = title[1]+135
@@ -73,8 +73,8 @@ def list_target(frame, hit, target):
     if not 360 <= button_y <= 804:
         return None
     point = find('go' if group == '日常筹备' else 'potential_go',
-                 x-52, button_y-29, x+53, button_y+29, .83)
-    price = find('catalog_price', x-133, button_y-27, x-53, button_y+27)
+                 x-52, button_y-29, x+53, button_y+29, .78)
+    price = find('catalog_price', x-133, button_y-27, x-53, button_y+27, .74)
     if (point and price and abs(point[1]-price[1]) <= 6
             and 80 <= point[0]-price[0] <= 104
             and (frame[point[1]-9:point[1]+9, x-50:x-28, :3].min(axis=2) > 155).mean() > .75):

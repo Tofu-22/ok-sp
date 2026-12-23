@@ -254,6 +254,190 @@ class VineTests(unittest.TestCase):
         self.assertNotIn('vine_win_ten', vine.NEEDS)
         self.assertNotIn('vine_win_round', vine.NEEDS)
 
+    def test_continue_prompt_ocr_fallback_for_round_win_and_start(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        from src.daily_flow.activities import point_allowed
+        frame = type('Frame', (), {'shape': (1080, 1920, 3)})()
+        fake_task = SimpleNamespace(ocr=lambda **kw: ())
+        win_markers = {'win_banner': (448, 521), 'win_clue': (1378, 459)}
+        hit_win = lambda key, *a, **kw: win_markers.get(key[5:])
+        with patch.object(vine, '_text', side_effect=lambda _f, _t, box: '点击空白处继续' if box == vine.WIN_PROMPT[1] else ''):
+            state = vine.Player().step(frame, fake_task, hit_win)
+        self.assertEqual(state, {'page': 'round_win', 'click': (960, 970), 'label': '回合胜利继续'})
+        self.assertTrue(point_allowed('vine', 'round_win', (960, 970)))
+
+        for bad in ('', '其他文字'):
+            with patch.object(vine, '_text', return_value=bad):
+                self.assertNotIn('click', vine.Player().step(frame, fake_task, hit_win))
+
+        def final_text(_f, _t, box):
+            if box == (602, 930, 804, 1005):
+                return '结算'
+            if box == (1100, 935, 1340, 1007):
+                return '红藤尽头'
+            return ''
+        with patch.object(vine, '_text', side_effect=final_text):
+            self.assertEqual(vine.Player().step(frame, fake_task, hit_win)['page'], 'win_settle')
+
+        start_markers = {'start': (419, 520), 'goal': (1266, 544)}
+        hit_start = lambda key, *a, **kw: start_markers.get(key[5:])
+        with patch.object(vine, '_text', side_effect=lambda _f, _t, box: '点击空白处继续' if box == vine.WIN_PROMPT[1] else ''):
+            state = vine.Player().step(frame, fake_task, hit_start)
+        self.assertEqual(state, {'page': 'round', 'click': (960, 970), 'label': '回合开始'})
+        self.assertTrue(point_allowed('vine', 'round', (960, 970)))
+        with patch.object(vine, '_text', return_value=''):
+            self.assertNotIn('click', vine.Player().step(frame, fake_task, hit_start))
+
+    def test_discard_and_play_button_ocr_fallback_under_moving_dealer(self):
+        import numpy as np
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        cards = tuple('aB qR qB 8Y 8B 6Y 5Y 2Y'.split())
+        fake_task = SimpleNamespace(ocr=lambda **kw: ())
+
+        def make_frame(play_mean=40):
+            f = np.full((1080, 1920, 3), 40, dtype=np.uint8)
+            f[675:705, 1101:1141] = play_mean
+            return f
+
+        def make_hit(markers):
+            return lambda name, *a, **kw: (1, 1) if name.removeprefix('vine_') in markers else None
+
+        # 1. discard 与 d1 模板均未命中，OCR '弃牌(1)' 正常进入 hand 且 discards=1
+        markers = {'size', 'order', 'play_off', 'p3'}
+        ocr_map = {(570, 653, 760, 725): '弃牌(1)', (1496, 137, 1896, 181): '我方：0对方：2200'}
+        with patch.object(vine, 'read_hand', return_value=(cards, ())), \
+             patch.object(vine, '_text', side_effect=lambda _f, _t, box: ocr_map.get(box, '')):
+            state = vine.Player().step(make_frame(40), fake_task, make_hit(markers))
+        self.assertEqual((state['page'], state['discards'], state['plays']), ('hand', 1, 3))
+
+        # 2. discard 命中但 d2 未命中，OCR '弃牌(2)' 读出 discards=2
+        markers = {'size', 'order', 'discard', 'play_off', 'p3'}
+        ocr_map = {(570, 653, 760, 725): '弃牌(2)', (1496, 137, 1896, 181): '我方：0对方：2200'}
+        with patch.object(vine, 'read_hand', return_value=(cards, ())), \
+             patch.object(vine, '_text', side_effect=lambda _f, _t, box: ocr_map.get(box, '')):
+            state = vine.Player().step(make_frame(40), fake_task, make_hit(markers))
+        self.assertEqual((state['page'], state['discards'], state['plays']), ('hand', 2, 3))
+
+        # 3. play_off / p3 未命中且按钮暗态时，OCR '出牌(3)' 读出 plays=3；明暗矛盾则拒绝
+        markers = {'size', 'order', 'discard', 'd2'}
+        ocr_map = {(1120, 653, 1310, 725): '出牌(3)', (1496, 137, 1896, 181): '我方：0对方：2200'}
+        with patch.object(vine, 'read_hand', return_value=(cards, ())), \
+             patch.object(vine, '_text', side_effect=lambda _f, _t, box: ocr_map.get(box, '')):
+            state = vine.Player().step(make_frame(40), fake_task, make_hit(markers))
+            self.assertEqual((state['page'], state['discards'], state['plays']), ('hand', 2, 3))
+            bad = vine.Player().step(make_frame(200), fake_task, make_hit(markers))
+            self.assertEqual(bad, {'page': 'unknown', 'reason': '出牌按钮未确认'})
+        with patch.object(vine, 'read_hand', return_value=(cards, (0,))), \
+             patch.object(vine, '_text', side_effect=lambda _f, _t, box: ocr_map.get(box, '')):
+            bad = vine.Player().step(make_frame(40), fake_task, make_hit(markers))
+            self.assertEqual(bad, {'page': 'unknown', 'reason': '出牌按钮未确认'})
+
+        # 4. 2x OCR 漏掉右括号时，3x OCR 完整匹配 '弃牌(2)' 仍可恢复
+        from types import SimpleNamespace as _NS
+        task_3x = _NS(ocr=lambda frame=None, **kw: [_NS(name='弃牌(2)')])
+        markers = {'size', 'order', 'play_off', 'p2'}
+        with patch.object(vine, 'read_hand', return_value=(cards, ())), \
+             patch.object(vine, '_text', side_effect=lambda _f, _t, box: '弃牌(2' if box == (570, 653, 760, 725) else ('我方：0对方：2200' if box == (1496, 137, 1896, 181) else '')):
+            state = vine.Player().step(make_frame(40), task_3x, make_hit(markers))
+        self.assertEqual((state['page'], state['discards'], state['plays']), ('hand', 2, 2))
+
+        # 5. OCR 越界或无效文本仍拒绝
+        for bad_text in ('弃牌(9)', '弃牌', ''):
+            markers = {'size', 'order', 'play_off', 'p3'}
+            with patch.object(vine, 'read_hand', return_value=(cards, ())), \
+                 patch.object(vine, '_text', side_effect=lambda _f, _t, box, bt=bad_text: bt if box == (570, 653, 760, 725) else ''):
+                state = vine.Player().step(make_frame(40), fake_task, make_hit(markers))
+                self.assertEqual(state['page'], 'unknown')
+
+    def test_edge_size_with_ocr_8_keeps_incomplete_hand_reason_for_hover_retry(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        frame = type('Frame', (), {'shape': (1080, 1920, 3)})()
+        fake_task = SimpleNamespace(ocr=lambda **kw: ())
+        markers = {'order', 'discard', 'play_off', 'd2', 'p3'}
+
+        def hit(name, *a, **kw):
+            key = name.removeprefix('vine_')
+            if key == 'size':
+                return (960, 1005) if kw.get('threshold', .90) <= .823 else None
+            return (1, 1) if key in markers else None
+
+        player = vine.Player()
+        with patch.object(vine, 'read_hand', return_value=None), \
+             patch.object(vine, '_text', side_effect=lambda _f, _t, box: '8/8' if box == (897, 979, 1031, 1048) else ''):
+            state = player.step(frame, fake_task, hit)
+        self.assertEqual(state, {'page': 'unknown', 'reason': '手牌未读全'})
+        self.assertTrue(player.incomplete_hand(state))
+
+        with patch.object(vine, 'read_hand', return_value=None), \
+             patch.object(vine, '_text', return_value=''):
+            state = player.step(frame, fake_task, hit)
+        self.assertEqual(state, {'page': 'unknown'})
+
+        player._submitted = {'page': 'hand'}
+        with patch.object(vine, 'read_hand', return_value=None), \
+             patch.object(vine, '_text', side_effect=lambda _f, _t, box: '8/8' if box == (897, 979, 1031, 1048) else ''):
+            state = player.step(frame, fake_task, hit)
+        self.assertEqual(state, {'page': 'unknown'})
+        self.assertEqual(player.wait_phase, 'count')
+
+    def test_partial_hand_only_accepted_when_deck_is_empty(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        cards = tuple('tG 9B 9G 5B 4G 2R'.split())
+        frame = type('Frame', (), {'shape': (1080, 1920, 3)})()
+        fake_task = SimpleNamespace(ocr=lambda **kw: ())
+        markers = {'order', 'discard', 'play_off', 'd0', 'p1'}
+        hit = lambda name, *a, **kw: (1, 1) if name.removeprefix('vine_') in markers else None
+
+        def run(deck_text):
+            ocr_map = {
+                (897, 979, 1031, 1048): '6/8',
+                (1530, 995, 1670, 1048): deck_text,
+                (1496, 137, 1896, 181): '我方：2324对方：3500',
+            }
+            with patch.object(vine, 'read_hand', return_value=(cards, ())), \
+                 patch.object(vine, '_text', side_effect=lambda _f, _t, box: ocr_map.get(box, '')):
+                return vine.Player().step(frame, fake_task, hit)
+
+        state = run('0/40')
+        self.assertEqual((state['page'], state['hand_size'], state['discards'], state['plays']), ('hand', 6, 0, 1))
+        for deck in ('14/40', '1/40', ''):
+            self.assertEqual(run(deck)['page'], 'unknown')
+
+    def test_4k_loss_summary_and_result_thresholds(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        frame = type('Frame', (), {'shape': (1080, 1920, 3)})()
+        fake_task = SimpleNamespace(ocr=lambda **kw: (), config={})
+        scores = {
+            'failed': (0.8799, (957, 203)),
+            'summary_score': (0.7941, (732, 525)),
+            'summary_type': (0.7926, (1192, 525)),
+        }
+        def hit(name, x, y, r, b, threshold=.90):
+            item = scores.get(name.removeprefix('vine_'))
+            return item[1] if item and item[0] >= threshold else None
+        with patch.object(vine, '_text', side_effect=lambda _f, _t, box: '点击空白处继续' if box == (779, 975, 1139, 1045) else ''):
+            state = vine.Player().step(frame, fake_task, hit)
+        self.assertEqual((state['page'], state['click']), ('loss_summary', (960, 1004)))
+        scores['summary_score'] = (0.70, (732, 525))
+        with patch.object(vine, '_text', return_value='点击空白处继续'):
+            self.assertEqual(vine.Player().step(frame, fake_task, hit)['page'], 'unknown')
+
+        scores = {
+            'items': (0.8177, (960, 406)),
+            'failed': (0.8799, (957, 203)),
+            'cost': (0.8431, (1302, 936)),
+            'exit': (0.9110, (628, 989)),
+            'again': (0.8249, (974, 988)),
+        }
+        state = vine.Player().step(frame, fake_task, hit)
+        self.assertEqual((state['page'], state['won'], state['again']), ('result', False, (974, 988)))
+        self.assertEqual(vine.free_retry(state, 0, 3), ('重新挑战', (974, 988)))
+
     def test_level_one_table_and_counted_cards(self):
         hands = [
             ('族中秘闻', 'aR kR qR jR tR', (100, 10), 1510, 5),

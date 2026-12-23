@@ -49,6 +49,7 @@ _STALE_LOCK_STAGES = frozenset({
     '门标图案未确认',
 })
 _BOSS_TITLE = re.compile(r'击败[\u4e00-\u9fffA-Za-z0-9·・\-]{2,16}')
+_HOTEL_OBJECTIVE = re.compile(r'(?:击败所有敌人|消灭所有敌人|清理所有敌人|击败敌人)[:：]?\s*\d+/\d+')
 
 
 class _TurnController:
@@ -134,6 +135,18 @@ def _walk(native, guard, track, action, seconds, *, turn_ctrl=None, side=None):
             reason = '取帧超时'
             return True
         frame = gate.accept(live, client_size=native.size)
+        if side:
+            hud = getattr(track, 'hud', None)
+            if hud and hasattr(track, '_hud'):
+                import cv2
+                if frame is None or getattr(frame, 'shape', ())[:2] != (1080, 1920):
+                    reason = '画面无效'
+                    return True
+                for original, current in zip(hud, track._hud(frame)):
+                    if original.std() < 10 or cv2.matchTemplate(current, original, cv2.TM_CCOEFF_NORMED).max() < .70:
+                        reason = '房号、难度或选门提示变化'
+                        return True
+            return False
         if track.follow(frame, walking=True) != action:
             offset = getattr(track, 'x', None)
             aim = hotel_door.aim_x_for(getattr(track, 'y', None)) if turn_ctrl else 960
@@ -230,16 +243,17 @@ class BossObjective:
     def __call__(self, frame):
         import cv2
         now = monotonic()
-        line = frame[249:291, 72:260, :3]
+        line = frame[249:291, 72:195, :3]
         if self.last is not None and now - self.checked < 2:
-            if cv2.matchTemplate(line, self.last, cv2.TM_CCOEFF_NORMED)[0,0] > .78:
+            if cv2.matchTemplate(line, self.last, cv2.TM_CCOEFF_NORMED)[0,0] > .70:
                 return True
-        if now - self.checked < .4:
+        cooldown = .12 if self.last is not None else .4
+        if now - self.checked < cooldown:
             return False
         self.checked = now
         self.last = None
         title = ''.join(_read(frame, self.task, 45,238,390,315))
-        if _BOSS_TITLE.fullmatch(title):
+        if _BOSS_TITLE.fullmatch(title) or _HOTEL_OBJECTIVE.fullmatch(title):
             self.last = line.copy()
             return True
         return False
@@ -275,6 +289,7 @@ def run_hotel(task, native, lease, journal):
     last_tier_room = None
     previous = last_entry = last_problem = None
     turns = seeks = steps = misses = door_misses = scans = 0
+    scan_pitched = False
     card_teleporting = card_left_todo = False
     wagon_entering = wagon_left_prompt = False
     entry_sent = set()
@@ -692,6 +707,7 @@ def run_hotel(task, native, lease, journal):
             if in_shop_room:
                 task.info_set('旅馆补给', '跳过商人，不按 F，直接寻找下一扇门')
             turns = seeks = steps = door_misses = stale_turns = scans = 0
+            scan_pitched = False
             relocks = lock_misses = 0
             search_anchor = None
             track = hotel_door.DoorTrack(compensate=use_step_turn)
@@ -950,6 +966,10 @@ def run_hotel(task, native, lease, journal):
                         )
                         if outcome != 'turned':
                             break
+                        if scans == 8 and not scan_pitched and callable(pitch_fn := getattr(native, 'hotel_pitch', None)):
+                            scan_pitched = True
+                            pitch_outcome = pitch_fn(-300, guard)
+                            task.info_set('旅馆找门诊断', f'扫视未见门标，抬高视角 dy=-300，{pitch_outcome}')
                         task.sleep(.14)
                         scan_frame, _ = sample()
                         scan_raw, scan_tier = hotel_door.room_evidence(scan_frame, task)
@@ -992,7 +1012,7 @@ def run_hotel(task, native, lease, journal):
                     cur_x = getattr(track, 'x', 960)
                     cur_portal = getattr(track, 'portal', None)
                     portal_w = cur_portal[2] if portal_mode and cur_portal else 0
-                    target_x = ((hotel_door.portal_aim(cur_portal) if portal_w else hotel_door.aim_x_for(getattr(track, 'y', None)))
+                    target_x = ((hotel_door.portal_aim(cur_portal, compensate=True) if portal_w else hotel_door.aim_x_for(getattr(track, 'y', None)))
                                 if use_step_turn else 960)
                     if target in ('a', 'd'):
                         if not portal_mode or not cur_portal or not track.close_approach:
@@ -1006,7 +1026,7 @@ def run_hotel(task, native, lease, journal):
                     if target == 'w' or side:
                         if not use_step_turn or track.close_approach or cur_portal:
                             first_leg_left = 0.
-                        duration = min(first_leg_left or WALK_SECONDS, remaining_walk)
+                        duration = min(.28, remaining_walk) if side else min(first_leg_left or WALK_SECONDS, remaining_walk)
                         if track.midpoint_check:
                             task.info_set('旅馆半程校正', f'复核完成，门标 x={cur_x}，目标 x={target_x}，继续前进')
                             track.midpoint_check = False
@@ -1068,14 +1088,14 @@ def run_hotel(task, native, lease, journal):
                     if turns >= MAX_TURNS or attempt == attempts-1 or outcome != 'turned':
                         break
                     task.sleep(.15 if use_step_turn else .11)
-                    next_action = follow_fn(sample()[0]) if portal_mode else track.follow(sample()[0], turning=True)
+                    next_action = track.follow_portal(sample()[0], turning=True) if portal_mode else track.follow(sample()[0], turning=True)
                     if not next_action:
                         break
                     if use_step_turn:
                         new_x = getattr(track, 'x', old_x)
                         new_portal = getattr(track, 'portal', None)
                         new_pw = new_portal[2] if portal_mode and new_portal else 0
-                        new_target_x = (hotel_door.portal_aim(new_portal) if new_pw
+                        new_target_x = (hotel_door.portal_aim(new_portal, compensate=True) if new_pw
                                         else hotel_door.aim_x_for(getattr(track, 'y', None)))
                         turn_ctrl.observe(old_x, new_x, step)
                         overshot = (old_x - target_x) * (new_x - new_target_x) < 0

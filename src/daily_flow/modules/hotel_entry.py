@@ -169,7 +169,7 @@ def todo_entry_reject_reason(frame, task):
 def _menu_todo_pos(frame, task, hit):
     """在主菜单中定位「待办事项」入口，优先复用 sp_auto_roam_entry 模板，再用区域 OCR 核验。"""
     menu_context = bool(
-        hit('menu_anchor', 250, 255, 475, 355, threshold=.84)
+        hit('menu_anchor', 250, 255, 475, 355, threshold=.80)
         or hit('menu_label', 380, 575, 515, 625, threshold=.85)
         or _text(frame, task, (402, 582, 502, 622)) == '城中动向'
     )
@@ -238,7 +238,8 @@ def entry_action(frame, task, hit):
     if HOTEL in header and TODO_TITLE not in header:
         if LAYER in header:
             return _registration(frame, task)
-        if (_text(frame,task,(1115,947,1350,1011)) == LAYER
+        if ((_text(frame,task,(1115,947,1350,1011)) == LAYER
+                or _text(frame,task,(1132,947,1350,1011)) == LAYER)
                 and '每周报酬' in _text(frame,task,(72,285,235,356))):
             return '选择辉煌岁月层级', (1235,981)
         return None
@@ -263,8 +264,8 @@ def entry_action(frame, task, hit):
     if todo_pos is not None:
         return '打开待办事项', todo_pos
 
-    if (hit('hud_h',310,25,365,88,threshold=.84)
-            and (hit('hud_tab',1780,1008,1895,1069,threshold=.84)
+    if (hit('hud_h',310,25,365,88,threshold=.75)
+            and (hit('hud_tab',1780,1008,1895,1069,threshold=.78)
                  or hit('hud_j',38,134,108,220,threshold=.81))):
         return '打开主菜单', 'esc'
     return None

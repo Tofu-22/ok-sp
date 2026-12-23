@@ -928,3 +928,146 @@ class HotelDoorTest(unittest.TestCase):
         centered[:, 320:] = np.roll(centered[:, 320:], -365, axis=1)
         self.assertEqual(track.follow_portal(centered), ('靠近战斗门', 'w'))
         self.assertIsNone(track.follow_portal(np.maximum(centered, self.frame)))
+
+    def test_iv_glyph_and_room_evidence_iv_vs_v(self):
+        gold = (167, 229, 241)
+        white_hud = (200, 210, 215)
+        f = np.full((1080, 1920, 3), 30, dtype=np.uint8)
+        f[248:265, 236:239] = white_hud
+        for i in range(10):
+            top = 248 + (i // 2)
+            f[top:top + 8, 244 + i] = white_hud
+            f[top:top + 8, 263 - i] = white_hud
+        self.assertTrue(hotel_door._iv_glyph(f))
+        f[248:265, 236:239] = 30
+        self.assertFalse(hotel_door._iv_glyph(f))
+        f[245:268, 232:266] = (240, 240, 240)
+        self.assertFalse(hotel_door._iv_glyph(f))
+        # room_evidence: IV glyph + IIV noise resolves to IV; V with IV glyph returns None
+        f[245:268, 232:266] = 30
+        f[248:265, 236:239] = gold
+        for i in range(10):
+            top = 248 + (i // 2)
+            f[top:top + 8, 244 + i] = gold
+            f[top:top + 8, 263 - i] = gold
+        words = {
+            (30, 108, 395, 281): ('1/12', '进度', '100', '辉煌岁月层级难度IIV'),
+            (28, 235, 410, 280): ('辉煌岁月层级难度V',),
+            (30, 240, 290, 275): ('辉煌岁月层级难度IIV',),
+        }
+        with patch.object(hotel_door, '_read', side_effect=lambda _f, _t, *r: words.get(r, ())):
+            self.assertEqual(hotel_door.room_evidence(f, self.task), ((1, 12), 'IV'))
+        words[(30, 108, 395, 281)] = ('1/12', '进度', '100', '辉煌岁月层级难度V')
+        words[(30, 240, 290, 275)] = ('辉煌岁月层级难度V',)
+        with patch.object(hotel_door, '_read', side_effect=lambda _f, _t, *r: words.get(r, ())):
+            self.assertEqual(hotel_door.room_evidence(f, self.task), ((1, 12), None))
+        f[245:268, 232:266] = 30
+        with patch.object(hotel_door, '_read', side_effect=lambda _f, _t, *r: words.get(r, ())):
+            self.assertEqual(hotel_door.room_evidence(f, self.task), ((1, 12), 'V'))
+
+    def test_skin_tone_rejected_in_floor_portals_and_threshold_openings(self):
+        skin = (95, 125, 175)  # BGR: r-g=50, g-b=30 (pinkish skin, g-b < r-g)
+        gold = (60, 142, 195)  # BGR: r-g=53, g-b=82 (yellow-gold, g-b >= r-g)
+        for color, expected in ((skin, False), (gold, True)):
+            with self.subTest(color=color):
+                f = np.full((1080, 1920, 3), 25, dtype=np.uint8)
+                f[700:785, 730:910] = color
+                if expected:
+                    self.assertTrue(list(hotel_door._floor_portals(f)))
+                    self.assertTrue(list(hotel_door._threshold_openings(f, floor_only=True)))
+                else:
+                    self.assertEqual(list(hotel_door._floor_portals(f)), [])
+                    self.assertEqual(list(hotel_door._threshold_openings(f, floor_only=True)), [])
+
+    def test_in_doorway_threshold_bottom_and_slanted_right_edge(self):
+        gold = (60, 142, 195)
+        skin = (95, 125, 175)
+        f = np.full((1080, 1920, 3), 30, dtype=np.uint8)
+        f[100:450, 420:900] = 75
+        f[780:1080, 320:620] = gold
+        self.assertEqual(hotel_door._in_doorway_threshold(f), (720, 920, 420))
+        f2 = np.full((1080, 1920, 3), 30, dtype=np.uint8)
+        f2[100:450, 420:900] = 75
+        for row in range(20, 300):
+            col = 760 + (row // 8)
+            f2[row, col:col + 10] = gold
+        f2[10:90, 520:640] = gold
+        self.assertEqual(hotel_door._in_doorway_threshold(f2), (720, 920, 420))
+        f3 = f2.copy()
+        f3[20:300, 720:980] = 30
+        for row in range(20, 300):
+            col = 760 + (row // 8)
+            f3[row, col:col + 10] = skin
+        self.assertIsNone(hotel_door._in_doorway_threshold(f3))
+        f4 = f2.copy()
+        f4[200:750, 100:350] = 80
+        self.assertIsNone(hotel_door._in_doorway_threshold(f4))
+
+    def test_follow_portal_and_follow_allow_610_and_upper_doorway_fallback(self):
+        track = hotel_door.DoorTrack(compensate=True)
+        track.kind = '战斗门'
+        track.close_approach = True
+        hud_frame = self.frame.copy()
+        rng = np.random.RandomState(0)
+        for box in ((30, 108, 395, 281), (20, 280, 510, 335)):
+            x1, y1, x2, y2 = box
+            hud_frame[y1:y2, x1:x2] = rng.randint(40, 220, (y2 - y1, x2 - x1, 3), dtype=np.uint8)
+        track.hud = tuple(line[4:-4, 4:-4] for line in track._hud(hud_frame))
+        with (patch.object(hotel_door, 'find_near_portal', return_value=None),
+              patch.object(hotel_door, '_lit_portal', return_value=None),
+              patch.object(hotel_door, '_in_doorway_threshold', return_value=(720, 920, 420))):
+            for portal in ((715, 680, 410), (691, 26, 284)):
+                with self.subTest(portal=portal):
+                    track.portal = portal
+                    track.x, track.y = portal[:2]
+                    self.assertEqual(track.follow_portal(hud_frame), ('靠近战斗门', 'w'))
+        track.portal = (691, 26, 284)
+        track.x, track.y = 691, 26
+        track.portal_until = hotel_door.monotonic() + 5.0
+        with (patch.object(hotel_door, '_portal', return_value=None),
+              patch.object(hotel_door, '_lit_portal', return_value=None),
+              patch.object(hotel_door, '_gold_openings', return_value=()),
+              patch.object(track, '_continue_threshold', return_value=None),
+              patch.object(hotel_door, '_in_doorway_threshold', return_value=(720, 920, 420))):
+            self.assertEqual(track.follow(hud_frame, walking=True), ('靠近战斗门', 'w'))
+
+    def test_portal_aim_and_strafe_preserve_portal_until(self):
+        self.assertEqual(hotel_door.portal_aim((705, 15, 284), compensate=True), 775)
+        self.assertEqual(hotel_door.portal_aim((705, 15, 200), compensate=True),
+                         hotel_door.aim_x_for(65))
+        track = hotel_door.DoorTrack(compensate=True)
+        track.kind = '战斗门'
+        track.portal = (857, 655, 276)
+        track.portal_until = 0.0
+        self.assertEqual(track._portal_direction(walking=False), ('横移对准门洞', 'd'))
+        self.assertGreater(track.portal_until, hotel_door.monotonic())
+
+    def test_grappled_battle_door_requires_marker_and_gold_below(self):
+        f = np.full((1080, 1920, 3), 25, dtype=np.uint8)
+        f[105:130, 840:860] = (200, 200, 200)
+        f[115:135, 842:858] = (120, 90, 190)
+        self.assertIsNone(hotel_door._grappled_battle_door(f, 851, 149))
+        f[340:420, 810:890] = (60, 142, 195)
+        self.assertEqual(hotel_door._grappled_battle_door(f, 851, 149), (851, 149))
+
+    def test_single_edge_with_split_floor_mist_picks_farthest_span(self):
+        self.frame[336:430, 327:331] = (38, 90, 132)
+        self.frame[778:924, 384:558] = (60, 142, 195)
+        self.frame[788:875, 527:619] = (60, 142, 195)
+        self.frame[769:856, 711:782] = (60, 142, 195)
+        self.frame[778:924, 334:379] = 150
+        self.assertEqual(list(hotel_door._threshold_openings(self.frame)), [(555, 769, 453)])
+        self.assertEqual(hotel_door.find_near_portal(self.frame, threshold=True), (555, 769, 453))
+        self.frame[336:430, 1180:1184] = (38, 90, 132)
+        self.frame[769:856, 1280:1360] = (60, 142, 195)
+        self.assertIsNone(hotel_door.find_near_portal(self.frame, threshold=True))
+
+    def test_pinched_floor_glow_merges_with_small_close_kernel(self):
+        self.frame[681:748, 752:792] = (60, 142, 195)
+        self.frame[682:755, 794:846] = (60, 142, 195)
+        self.frame[748:772, 752:846] = (60, 142, 195)
+        self.frame[681:772, 792:794] = 0
+        corner = ((np.arange(752, 792)[None, :] < 760)
+                  & (np.arange(681, 772)[:, None] > 730))
+        self.frame[681:772, 752:792][corner] = 0
+        self.assertEqual(list(hotel_door._threshold_openings(self.frame, floor_only=True)), [(799, 681, 210)])

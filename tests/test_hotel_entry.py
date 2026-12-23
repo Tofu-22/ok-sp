@@ -206,3 +206,10 @@ class HotelEntryTests(unittest.TestCase):
         self.words[(913,533,983,599)] = 'F'
         self.assertEqual(entry.entry_action(self.frame, self.task, overworld_hit), ('进入希尔伯特旅馆', 'f'))
         self.assertIsNone(entry.entry_action(np.zeros((720,1280,3),np.uint8),self.task,Mock()))
+
+    def test_lobby_layer_button_accepts_tightened_4k_crop(self):
+        self.words[(100, 29, 297, 98)] = entry.HOTEL
+        self.words[(1115, 947, 1350, 1011)] = 'F' + entry.LAYER
+        self.words[(1132, 947, 1350, 1011)] = entry.LAYER
+        self.words[(72, 285, 235, 356)] = '每周报酬'
+        self.assertEqual(self.read(), ('选择辉煌岁月层级', (1235, 981)))

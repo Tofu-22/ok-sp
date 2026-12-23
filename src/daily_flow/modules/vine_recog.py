@@ -11,13 +11,16 @@ from pathlib import Path
 from src.daily_flow.modules.vine_rules import MASKED, RANKS
 
 
-HAND_COUNTS = (8, 9, 11)
+HAND_COUNTS = (5, 6, 7, 8, 9, 11)
 
 
 def _slot_x(count, i):
     if count == 11:
         # 上游 v1.0.20 的 before/raised 两张实机图；本项目自有模板复读。
         return round(534 + 80.1*i)
+    if count in (5, 6, 7):
+        # 牌库耗尽（如劳伦 40 张牌库见底 0/40）时的残缺手牌：113px 间距，居中于 x≈970。
+        return round(970 - count*113/2 + 16 + 113*i)
     return 546 + 110*i if count == 8 else 534 + 98*i
 
 
@@ -83,7 +86,8 @@ def _card_top(band, left):
     for y in np.flatnonzero(runs):
         if (band[y:y+150, left+8:left+100] > 200).mean() > .5:
             # 背景亮线不能代替白色牌头。假亮边之后仍需找到真实牌面。
-            if (band[y:y+40, left+8:left+83] > 200).mean() >= .7:
+            if ((band[y:y+40, left+8:left+83] > 200).mean() >= .7
+                    and (band[y:y+12, left+52:left+83] > 215).mean() >= .80):
                 return 720 + int(y)
 
 

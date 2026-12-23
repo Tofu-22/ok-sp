@@ -61,3 +61,25 @@ class CatalogTest(unittest.TestCase):
         self.assertEqual(list_target(_Frame(), self.hit, '实战锻炼'), ('list',(1524,646)))
         self.seen.update(catalog_active=(270,668), prep_entry=(352,388))
         self.assertEqual(list_target(_Frame(), self.hit, '资金筹集'), ('prep',(352,388)))
+
+    def test_4k_downscaled_method_card_thresholds(self):
+        scored = {
+            'heading': (0.9575, (664, 239)),
+            'catalog_active': (0.9289, (269, 702)),
+            'catalog_method': (0.8174, (350, 714)),
+            'catalog_hero': (0.9328, (835, 327)),
+            'potential_go': (0.8706, (870, 459)),
+            'catalog_price': (0.8121, (779, 460)),
+        }
+        def hit(name, x, y, r, b, threshold=.9):
+            item = scored.get(name.removeprefix('training_'))
+            if not item or item[0] < threshold:
+                return None
+            pt = item[1]
+            return pt if x <= pt[0] < r and y <= pt[1] < b else None
+        self.assertEqual(list_target(_Frame(), hit, '英雄的道路'), ('list', (870, 459)))
+        scored['catalog_method'] = (0.72, (350, 714))
+        self.assertIsNone(list_target(_Frame(), hit, '英雄的道路'))
+        scored['catalog_method'] = (0.8174, (350, 714))
+        scored['catalog_price'] = (0.70, (779, 460))
+        self.assertIsNone(list_target(_Frame(), hit, '英雄的道路'))

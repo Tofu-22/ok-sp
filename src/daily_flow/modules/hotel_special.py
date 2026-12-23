@@ -244,10 +244,32 @@ def phone_marker(frame):
     return center - max(710,min(845,935-4*width)),width
 
 
+def _has_modal(frame, task) -> bool:
+    """过滤牌面装饰纹样被 4K OCR 误读为短 ASCII 噪点（如 'itt'）的情况。"""
+    text = ''.join(_read(frame, task, *MODAL_TITLE))
+    return any('\u4e00' <= ch <= '\u9fff' for ch in text)
+
+
+def _keycap_f(frame, task) -> bool:
+    """确认金色确认按钮左侧暗底 F 键帽，兼容 4K 缩放后 2x 放大 OCR 漏读孤立字母。"""
+    if ''.join(_read(frame, task, 1670, 968, 1712, 1008)) == 'F':
+        return True
+    from unicodedata import normalize
+    words = task.ocr(frame=frame[968:1008, 1670:1712, :3], threshold=.6, log=False, screenshot=False)
+    if not isinstance(words, (list, tuple)):
+        return False
+    text = ''.join(
+        ''.join(normalize('NFKC', name).split())
+        for w in words
+        if isinstance((name := getattr(w, 'name', None)), str)
+    )
+    return text == 'F'
+
+
 def choice_button(frame, task, kind: str) -> str | None:
     """三类选卡共用同一按钮。灰色只能选卡，金色必须读全 F 和确认。"""
     if (''.join(_read(frame, task, *ROOM_TITLE)) != kind + '选择'
-            or _read(frame, task, *MODAL_TITLE)
+            or _has_modal(frame, task)
             or _read(frame, task, *CHOICE_COST)):
         return None
     wings = [frame[972:1005, x:r, :3] for x, r in ((1580, 1670), (1764, 1848))]
@@ -255,7 +277,7 @@ def choice_button(frame, task, kind: str) -> str | None:
     if label == '确认' and all((part > 100).sum() < 20 for part in wings):
         return '选择'
     # 鼠标盖住“确认”时可能只读到 F；即使卡面高亮也不能提交。
-    if label != 'F确认':
+    if label != 'F确认' and not (label == '确认' and _keycap_f(frame, task)):
         return None
     for part in wings:
         b, g, r = part.mean(axis=(0, 1))
@@ -331,12 +353,12 @@ def free_souvenir(frame, task, *, selected_x=None, team=None, preferred_tags=(),
                 strategy = choice
 
     # 金色稀有度本身也会亮边，不能单看卡面颜色；同时核对按钮能否确认。
-    def lit_edge(x):
-        edge = light(x, 270, x+32, 403)
+    def lit_edge(x, r=None):
+        edge = light(x, 270, x+32 if r is None else r, 403)
         # 细白光在缩放后只剩几列。核对沿纵向延伸的高光，排除局部金纹。
         return ((edge > 179).sum() > 700 or
                 ((edge > 179).any(axis=1).sum() >= 110 and (edge > 220).sum(axis=0).max() >= 55))
-    edges = [lit_edge(x) for x in (338, 654, 784, 1111, 1237, 1577)]
+    edges = [lit_edge(*span) for span in ((338,), (654,), (784,), (1111,), (1237,), (1560, 1609))]
     other_edges = [v for i, v in enumerate(edges) if i // 2 != target_idx]
     if any(other_edges):
         return None

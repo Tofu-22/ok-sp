@@ -61,6 +61,20 @@ def _text(frame, task, box):
     return ''.join(v.name for v in task.ocr(frame=crop, threshold=.82, log=False, screenshot=False)).replace(' ', '')
 
 
+def _button_count(frame, task, box, label, keys):
+    """半透明弃牌/出牌按钮叠在 3D 荷官动态背景前时，模板会因背景变动掉分；仅在模板未命中时用完整文案 OCR 兜底。"""
+    if task is None or not hasattr(task, 'ocr'):
+        return None
+    m = re.fullmatch(rf'{label}[(（]([0-9])[)）]', _text(frame, task, box))
+    if not m and hasattr(frame, '__array_interface__'):
+        import cv2
+        x, y, r, b = box
+        crop = cv2.resize(frame[y:b, x:r, :3], None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
+        text = ''.join(v.name for v in task.ocr(frame=crop, threshold=.82, log=False, screenshot=False)).replace(' ', '')
+        m = re.fullmatch(rf'{label}[(（]([0-9])[)）]', text)
+    return int(m[1]) if m and int(m[1]) in keys else None
+
+
 def tutorial_title(frame, task):
     """只识别红藤教学页的外框、标题和单个确认键，忽略框内演示内容。"""
     if task is None or not hasattr(task, 'ocr') or not hasattr(frame, '__array_interface__'):
@@ -139,9 +153,9 @@ def _result(frame, task, hit):
                 and _text(frame, task, (1155, 962, 1286, 1017)) == '领取奖励'):
             return {'page': 'stuck', 'label': f'竞秘成功，当前选中 {amount[1]} 份奖励，请手动选择领取或跳过'}
     again = None
-    cost = hit('cost', 1200, 891, 1410, 967)
-    if hit('exit', 536, 946, 714, 1031) and cost:
-        again = hit('again', 848, 948, 1090, 1025, threshold=.84)
+    cost = hit('cost', 1200, 891, 1410, 967, threshold=.78)
+    if hit('exit', 536, 946, 714, 1031, threshold=.82) and cost:
+        again = hit('again', 848, 948, 1090, 1025, threshold=.76)
     elif not cost and hit('exit_free', 595, 948, 811, 1020):
         again = hit('again2', 1090, 948, 1374, 1025, threshold=.84)
     return {'page': 'result', 'won': not bool(lost), 'again': again, 'next': None, 'last': None}
@@ -234,7 +248,7 @@ class Player:
         if self._selecting and cached and cached[0] == pixels:
             return cached[1]
         text = _text(frame, task, box)
-        if text in ('9/9','11/11') or read_scores(text):
+        if text in ('9/9', '11/11') or re.fullmatch(r'[5-7]/(?:8|9|11)', text) or read_scores(text):
             self._numbers[box] = pixels, text
         else:
             self._numbers.pop(box, None)
@@ -347,15 +361,15 @@ class Player:
         title = tutorial_title(frame, task)
         if title:
             return {'page': 'tutorial', 'click': (960, 1010), 'label': title+' · 确定'}
-        if match('items', 837, 353, 1082, 465, threshold=.84):
+        if match('items', 837, 353, 1082, 465, threshold=.76):
             return _result(frame, task, match)
         failed = match('failed', 806, 140, 1114, 251, threshold=.85)
-        if failed or match('summary_score', 610, 467, 860, 586, threshold=.84):
+        if failed or match('summary_score', 610, 467, 860, 586, threshold=.74):
             # 先显示统计页，待底部提示完全出现后再继续。下一屏有独立的领奖和重试。
             prompt = match('summary_blank', 779, 939, 1139, 1057, threshold=.81)
-            if (match('summary_score', 610, 467, 860, 586, threshold=.84)
-                    and match('summary_type', 1082, 469, 1306, 572, threshold=.84)
-                    and not match('cost', 1200, 891, 1410, 967)
+            if (match('summary_score', 610, 467, 860, 586, threshold=.74)
+                    and match('summary_type', 1082, 469, 1306, 572, threshold=.74)
+                    and not match('cost', 1200, 891, 1410, 967, threshold=.78)
                     and (failed or _text(frame, task, (880, 175, 1048, 225)) in ('竞秘成功', '竞秘胜利'))):
                 if not prompt and _text(frame, task, (779, 975, 1139, 1045)) == '点击空白处继续':
                     prompt = (960, 1004)
@@ -399,6 +413,10 @@ class Player:
                     and _text(frame, task, (1100, 935, 1340, 1007)) == '红藤尽头'):
                 self._key = None
                 return {'page': 'win_settle', 'click': (700, 970), 'label': '竞秘成功 · 结算'}
+            if (not prompt and task is not None and hasattr(task, 'ocr')
+                    and _text(frame, task, WIN_PROMPT[1]) == '点击空白处继续'):
+                self._key = None
+                return {'page': 'round_win', 'click': (960, 970), 'label': '回合胜利继续'}
             return unknown
         if match('title', 56, 24, 318, 111, threshold=.82):
             point = match('challenge', 1535, 871, 1810, 1012, threshold=.84)
@@ -443,10 +461,13 @@ class Player:
                 return unknown
         if match('start', 312, 442, 623, 581) and match('goal', 1190, 467, 1460, 605, threshold=.80):
             point = match('blank', 800, 911, 1143, 1012, threshold=.76)
+            if (not point and task is not None and hasattr(task, 'ocr')
+                    and _text(frame, task, WIN_PROMPT[1]) == '点击空白处继续'):
+                point = (960, 970)
             if point:
                 self._key = None
                 return {'page': 'round', 'click': point, 'label': '回合开始'}
-        if match('shop', 342, 192, 677, 298) and match('refresh', 612, 902, 866, 1020, threshold=.80):
+        if match('shop', 342, 192, 677, 298, threshold=.84) and match('refresh', 612, 902, 866, 1020, threshold=.80):
             point = match('next', 1060, 901, 1335, 1037, threshold=.80)
             if point:
                 self._key = None
@@ -454,14 +475,27 @@ class Player:
         size_box = (897, 979, 1031, 1048)
         count = 8 if match('size', *size_box, threshold=.83) else None
         edge = False
+        size = ''
         if count is None:
             size = self._number_text(frame, task, size_box)
             count = {'9/9': 9, '11/11': 11}.get(size)
+            if count is None:
+                m_partial = re.fullmatch(r'([5-7])/(?:8|9|11)', size)
+                # 仅在牌库明确见底（如 0/40、0/52）时接受 5~7 张残缺手牌，绝不把发牌未齐误判为完整手牌。
+                if (m_partial and task is not None and hasattr(task, 'ocr')
+                        and re.fullmatch(r'0/[0-9]{1,2}', _text(frame, task, (1530, 995, 1670, 1048)))):
+                    count = int(m_partial[1])
             edge = (count is None and (size == '8/8' or not re.search(r'[0-9]', size))
                     and bool(match('size', *size_box, threshold=SIZE_EDGE)))
             count = 8 if edge else count
-        table = (match('order', 282, 853, 431, 946, threshold=.82)
-                 and match('discard', 623, 653, 719, 725, threshold=.81)
+        order_hit = bool(match('order', 282, 853, 431, 946, threshold=.82))
+        discard_hit = bool(match('discard', 623, 653, 719, 725, threshold=.81))
+        discard_ocr = None
+        if order_hit and not discard_hit:
+            discard_ocr = _button_count(frame, task, (570, 653, 760, 725), '弃牌', range(5))
+            discard_hit = discard_ocr is not None
+        table = (order_hit
+                 and discard_hit
                  and not match('rule', 831, 187, 1095, 326))
         if count is None or not table:
             if self._submitted and table:
@@ -472,15 +506,36 @@ class Player:
             # 边缘读数只认完整且唯一的八张布局；残牌、模糊或其他张数都不授权。
             if self._submitted:
                 self.wait_phase = 'count'
+                return unknown
+            if not data and size == '8/8':
+                # OCR 与边缘模板双重确认 8/8（如 4K 缩放常驻 .823）且非等待发牌阶段：
+                # 保留「手牌未读全」原因，避免屏蔽悬停单帧倾斜时的补读重试。
+                return {'page': 'unknown', 'reason': '手牌未读全'}
             return unknown
         if not data:
             return {'page': 'unknown', 'reason': '手牌未读全'}
         cards, raised = data
         active = bool(raised)
+        play_ocr = None
         if not match('play' if active else 'play_off', 1164, 657, 1255, 726, threshold=.81):
-            return {'page':'unknown','reason':'出牌按钮未确认'}
+            play_ocr = _button_count(frame, task, (1120, 653, 1310, 725), '出牌', range(1, 5))
+            bright_play = hasattr(frame, '__array_interface__') and frame[675:705, 1101:1141, :3].mean() >= 151
+            if play_ocr is None or bright_play != active:
+                return {'page':'unknown','reason':'出牌按钮未确认'}
         discards = _one(match, range(5), 'd', (693, 657, 734, 726), .78)
+        if discards is None:
+            if discard_ocr is None:
+                discard_ocr = _button_count(frame, task, (570, 653, 760, 725), '弃牌', range(5))
+            discards = discard_ocr
+        elif discard_ocr is not None and discards != discard_ocr:
+            discards = None
         plays = _one(match, range(1, 5), 'a' if active else 'p', (1228, 657, 1275, 726), .78)
+        if plays is None:
+            if play_ocr is None:
+                play_ocr = _button_count(frame, task, (1120, 653, 1310, 725), '出牌', range(1, 5))
+            plays = play_ocr
+        elif play_ocr is not None and plays != play_ocr:
+            plays = None
         if discards is None or plays is None:
             return {'page': 'unknown', 'reason': '出牌或弃牌剩余次数未读全'}
         scores = read_scores(self._number_text(frame, task, (1496, 137, 1896, 181)))

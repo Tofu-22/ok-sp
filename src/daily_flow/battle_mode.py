@@ -44,15 +44,15 @@ def classify(hit):
             return None
         return ('simple', close) if simple else ('classic', classic)
 
-    if hit('menu_anchor',250,255,475,355,.84) and hit('menu_label',490,568,632,644,.82):
+    if hit('menu_anchor',250,255,475,355,.80) and hit('menu_label',490,568,632,644,.82):
         gear = s('gear', 1519, 281, 1600, 359)
         return ('menu', gear) if gear else None
     if (s('simple_hud', 1730,483,1906,536,threshold=.70)
             and hit('combat_e_key',1740,870,1855,928,.71)
             and hit('combat_shift',1740,601,1920,667,.67)):
         return 'in_combat', None
-    if (hit('hud_h',310,25,365,88,.80)
-            and (hit('hud_tab',1780,1008,1895,1069,.80) or hit('hud_j',38,134,108,220,.81))
+    if (hit('hud_h',310,25,365,88,.75)
+            and (hit('hud_tab',1780,1008,1895,1069,.78) or hit('hud_j',38,134,108,220,.81))
             and (hit('hud_esc',1780,77,1895,135,.81) or hit('hud_alt',1780,77,1895,135,.81))):
         return 'world', None
     return None
