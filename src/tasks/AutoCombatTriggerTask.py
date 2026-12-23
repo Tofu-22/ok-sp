@@ -62,16 +62,18 @@ class AutoCombatTriggerTask(TriggerTask):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.icon = icon('scan')
-        self.name = '常驻自动战斗'
-        self.description = '常驻监听：探索/任务进入战斗后松手即自动接管，手动操作自动让权，脱战回到待机。按 F10 急停。'
+        self.name = '常驻自动战斗（F10 开关）'
+        self.description = '快捷键：按 F10 一键开启/关闭常驻监听（也可停止运行中的任务）。进战松手自动接管，手动操作自动让权，脱战回到待机。'
         self.instructions = (
-            '开启本开关后无需反复点击开始战斗。探索或做任务遇到战斗时只需松开移动键，'
-            '助手会自动接管普攻、化解与闪避；切窗口、按住移动键或轻碰鼠标都不会终止监听。'
-            '按住 F10 可立即关闭并停止。'
+            '【快捷键开关】无需切回助手窗口，随时按一下 F10 即可开启或关闭常驻自动战斗；'
+            '若其他手动任务正在运行，按 F10 会先停止该任务。\n'
+            '开启后探索或做任务遇到战斗时只需松开移动键，助手会自动接管普攻、化解与闪避；'
+            '切窗口、按住移动键或轻碰鼠标都不会终止监听，恢复后自动继续。'
         )
         self.trigger_interval = 0.25
         self._last_manual = 0.0
         self._last_status = ''
+        self._hotkey_grace_until = 0.0
         self._player = None
         self._player_key = None
         self.default_config.update({
@@ -147,8 +149,9 @@ class AutoCombatTriggerTask(TriggerTask):
 
     def run(self):
         try:
-            if _f10_pressed():
-                self._set_status('已按 F10 急停')
+            in_grace = monotonic() < getattr(self, '_hotkey_grace_until', 0.0)
+            if not in_grace and _f10_pressed():
+                self._set_status('已关闭（按 F10 开启）')
                 self.disable()
                 raise TaskDisabledException()
 
@@ -156,20 +159,20 @@ class AutoCombatTriggerTask(TriggerTask):
             raw = getattr(executor, 'frame', None)
             frame = _normalize_frame(raw)
             if frame is None:
-                self._set_status('待机监听中（等待游戏画面）')
+                self._set_status('待机监听中（等待游戏画面 · 按 F10 关闭）')
                 return False
 
             features = executor.feature_set
             player = self._get_player(features, frame)
             if player is None:
-                self._set_status('待机监听中')
+                self._set_status('待机监听中（按 F10 关闭）')
                 return False
 
             hit = frame_hit(frame, features)
             state = player.step(frame, self, hit)
             if state['page'] != 'combat':
                 self._last_manual = 0.0
-                self._set_status('待机监听中')
+                self._set_status('待机监听中（按 F10 关闭）')
                 return False
 
             use_bg = self.config.get(BG_INPUT, False) is True
@@ -201,7 +204,7 @@ class AutoCombatTriggerTask(TriggerTask):
                     no_steal_focus=True,
                     background=use_bg,
                 )
-                self._set_status('正在自动战斗（按 F10 急停）')
+                self._set_status('正在自动战斗（按 F10 关闭）')
                 result = run_combat(
                     self,
                     native,
@@ -223,7 +226,7 @@ class AutoCombatTriggerTask(TriggerTask):
                 return False
             except Exception as error:
                 if INTERRUPTIONS.hard_stop is not None or _f10_pressed():
-                    self._set_status('已按 F10 急停')
+                    self._set_status('已关闭（按 F10 开启）')
                     self.disable()
                     return False
                 self.log_warning(f'常驻自动战斗本轮异常，已返回待机监听：{error}', screenshot=False)

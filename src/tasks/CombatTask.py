@@ -19,9 +19,10 @@ class CombatTask(BaseTask):
         super().__init__(*args, **kwargs)
         self.icon = icon('scan')
         self.name = '自动战斗'
-        self.description = '支持限时战斗与大世界/任务战斗。轻碰鼠标自动归位，切窗或手动按键自动让权恢复。按住 F10 停止。'
+        self.description = '支持限时战斗与大世界/任务战斗。轻碰鼠标自动归位，切窗或手动按键自动让权恢复。按 F10 停止（空闲时可按 F10 开关常驻自动战斗）。'
         self.instructions = ('进入战斗后运行。默认长按左键普攻，看到时缓中央的化解或闪避提示时按一次右键或 Shift；'
-                             'Q/E 默认交给游戏处理。切窗、遮挡或手动操作时自动松键让权并在恢复后继续；按住 F10 停止。')
+                             'Q/E 默认交给游戏处理。切窗、遮挡或手动操作时自动松键让权并在恢复后继续；'
+                             '按 F10 可停止当前战斗，或在空闲时一键开关「常驻自动战斗」。')
         # 普攻、格挡、闪避默认开启；开场锁敌、无计时旧选项和 Q/E 默认关闭。
         self.default_config.update({ATTACK: True, OPTIONAL['parry']: True, OPTIONAL['dodge']: True,
                                     LOCK_ONCE: False, SINGLE: False,

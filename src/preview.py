@@ -19,6 +19,7 @@ class Preview(QObject):
 
     def __init__(self, exit_event):
         super().__init__()
+        self.exit_event = exit_event
         self.dialog = None
         self.pending_page = None
         self.waiting = None
@@ -34,6 +35,14 @@ class Preview(QObject):
         install_game_start(og.app)
         try:
             install_auto_connect()
+        except Exception:
+            pass
+        try:
+            from src.hotkey import install_f10_hotkey
+            install_f10_hotkey(self.exit_event)
+            title = window.windowTitle() or 'ok-sp助手'
+            if 'F10' not in title:
+                window.setWindowTitle(f'{title} · F10 开关常驻战斗 / 急停')
         except Exception:
             pass
         self.pending_watch = PendingWatch(window)  # #68：有待核验记录时提示并给出只读入口

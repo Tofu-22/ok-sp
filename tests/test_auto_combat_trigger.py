@@ -203,6 +203,61 @@ class AutoCombatTriggerTaskTests(unittest.TestCase):
                 self.task.run()
         self.assertFalse(self.task.enabled)
 
+    def test_f10_grace_window_prevents_instant_self_disable(self):
+        import time
+        self.task._hotkey_grace_until = time.monotonic() + 1.0
+        player = SimpleNamespace(step=Mock(return_value={'page': 'unknown'}))
+        with patch.object(self.module, '_f10_pressed', return_value=True), \
+             patch.object(self.task, '_get_player', return_value=player):
+            self.assertFalse(self.task.run())
+        self.assertTrue(self.task.enabled)
+
+    def test_handle_f10_toggle_on_off_and_stop_onetime(self):
+        from src import hotkey
+
+        class _FakeAutoCombatTriggerTask:
+            def __init__(self):
+                self.enabled = False
+                self._hotkey_grace_until = 0.0
+                self.statuses = []
+
+            def enable(self):
+                self.enabled = True
+
+            def disable(self):
+                self.enabled = False
+
+            def _set_status(self, text):
+                self.statuses.append(text)
+
+        trigger = _FakeAutoCombatTriggerTask()
+        trigger.__class__.__name__ = 'AutoCombatTriggerTask'
+        executor = SimpleNamespace(trigger_tasks=[trigger], current_task=None, paused=True, start=Mock())
+
+        with patch.object(hotkey, '_last_toggle', 0.0), \
+             patch.object(hotkey, '_emit_notice'), \
+             patch.object(hotkey, '_update_task_ui'):
+            # First press enables and unpauses executor
+            self.assertEqual(hotkey.handle_f10_toggle(executor, now=10.0), 'enabled')
+            self.assertTrue(trigger.enabled)
+            self.assertGreater(trigger._hotkey_grace_until, 0.0)
+            executor.start.assert_called_once()
+
+            # Immediate repeat within debounce window is ignored
+            self.assertEqual(hotkey.handle_f10_toggle(executor, now=10.1), 'debounced')
+            self.assertTrue(trigger.enabled)
+
+            # Second press disables
+            self.assertEqual(hotkey.handle_f10_toggle(executor, now=11.0), 'disabled')
+            self.assertFalse(trigger.enabled)
+
+            # If a one-time task is running, F10 stops it instead of enabling trigger
+            onetime = SimpleNamespace(name='一键日常', disable=Mock())
+            executor.current_task = onetime
+            self.assertEqual(hotkey.handle_f10_toggle(executor, now=12.0), 'stopped_onetime')
+            onetime.disable.assert_called_once()
+            self.assertFalse(trigger.enabled)
+
 
 class ResilientLiveInputTests(unittest.TestCase):
     def _make_driver(self, *, background=False, allow_pending=False, no_steal_focus=False):
