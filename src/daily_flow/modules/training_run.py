@@ -1261,13 +1261,19 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
     view = approach(view, 'reward_walk', 'reward_prompt')
     send(view, True)
     view = wait({'single','double'})
-    if view.energy != baseline:
+    if view.energy is None or not (baseline <= view.energy <= baseline + 2):
         return f'战后精力与预算基线不一致（应剩 {baseline}，实读 {view.energy}），未提交领取'
+    if view.energy > baseline:
+        baseline = view.energy
+        receipt.energy_before = baseline
     desired, label = ('single', '单倍') if limit == 30 else ('double', '双倍')
     if view.page != desired:
         send(view, True)
         view = wait({desired})
     check_budget()
+    if view.energy is not None and baseline < view.energy <= baseline + 2:
+        baseline = view.energy
+        receipt.energy_before = baseline
     if (view.energy != baseline or not view.point
             or not (1040 <= view.point[0] < 1223 and 711 <= view.point[1] < 813)
             or sample(reward) != view):

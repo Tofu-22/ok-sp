@@ -834,3 +834,54 @@ class TrainingRunTest(unittest.TestCase):
         # 缺少 hud_tab 时不得放宽 hud_h。
         hit_no_tab = make_hit({'hud_h': .71, 'hud_alt': .85})
         self.assertEqual(observe_reward_marker(frame, hit_no_tab).page, 'unknown')
+
+    def test_post_combat_natural_stamina_regen_up_to_two_allowed_and_updates_baseline(self):
+        # 1) 战斗中自然恢复 +1（165 -> 166）：允许领奖并更新 energy_before，下一场 expected_energy 为 106。
+        def run_case(post_energy, should_claim):
+            self.setUp()
+            self.task.config.update({tr.ALLOW: True, tr.RATE: tr.DOUBLE})
+            state = [tr.Scene('enter', (1675, 987), 165, 4)]
+            sent = []
+            native = Mock()
+
+            def click(name, point, guard):
+                guard()
+                sent.append(name)
+                if name == 'training_enter':
+                    state[0] = tr.Scene('battle')
+                elif name == 'training_single':
+                    state[0] = tr.Scene('double', (1132, 762), post_energy, alternate=(1314, 477))
+                elif name == 'training_confirm':
+                    state[0] = tr.Scene('result', (708, 988), double_badge=True)
+                elif name == 'training_result':
+                    state[0] = tr.Scene('open_prompt')
+
+            def keys(buttons, seconds, guard):
+                guard()
+                sent.append(buttons[0])
+                state[0] = tr.Scene('single', (1132, 762), post_energy, alternate=(1314, 611))
+
+            native.click_client.side_effect = click
+            native.activity_keys.side_effect = keys
+
+            def fight(*args, training):
+                state[0] = tr.Scene('reward_prompt')
+                return 'done'
+
+            receipt = tr.TrainingReceipt()
+            with patch.object(tr.combat, 'run_combat', side_effect=fight):
+                result = tr.execute(self.task, native, Mock(), self.journal, lambda reward=False: state[0],
+                                    lambda: None, target=tr.EXERCISE, receipt=receipt, direct_only=False)
+            if should_claim:
+                self.assertIn('training_confirm', sent)
+                self.assertTrue(receipt.verified)
+                self.assertEqual(receipt.energy_before, post_energy)
+                self.assertEqual(receipt.energy_before - 60, 106)
+            else:
+                self.assertNotIn('training_confirm', sent)
+                self.assertFalse(receipt.verified)
+                self.assertIn('战后精力与预算基线不一致', result)
+
+        run_case(166, True)
+        run_case(164, False)
+        run_case(168, False)
