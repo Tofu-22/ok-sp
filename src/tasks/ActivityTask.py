@@ -65,7 +65,7 @@ class CoffeeTask(_ActivityTask):
         super().__init__(*args, **kwargs)
         self.description = '从咖啡机、营业列表或制作中启动，可连续挑战到「理论与实践」。默认不领奖。按住 F10 停止。'
         self.instructions = ('可从咖啡机、营业列表或制作中启动。选中前置关卡后可连续挑战到「理论与实践」。'
-                             '默认不领奖；领奖每次消耗 20 点空闲行程，须核验到账。按住 F10 停止。')
+                             '默认不领奖；领奖每次消耗 20 点空闲行程，须核验到账。运行中会自动切回游戏前台并接管键鼠，按 F10 停止。')
         self.default_config[TIMEOUT] = 1800
         task_settings.arrange(self, [CLAIMS, NEXT], [LAST, TIMEOUT], descriptions={
             CLAIMS: '0 不领奖，每次领取消耗 20 点行程。',
@@ -130,7 +130,7 @@ class VineTask(_ActivityTask):
         self.description = '从大世界、主菜单或已解锁挑战启动，优先续局。默认不领奖。按住 F10 停止。'
         self.instructions = ('从大世界、主菜单或当前已解锁挑战启动，优先续局。默认不领奖；'
                              '领奖每次消耗 5 点空闲行程，失败结算也会领取。局内线索商店只用本局线索，不刷新、不消耗行程。'
-                             '出售知情者不可撤销。按住 F10 停止。')
+                             '出售知情者不可撤销。运行中会自动切回游戏前台并接管键鼠，按 F10 停止。')
         from src.daily_flow.modules.vine_plan import ES_POLICY, POLICIES, POLICY_OPTION
         from src.daily_flow.modules.vine_sale import SALE_OPTION
         from src.daily_flow.modules.vine_roles import AUTO_ROLE_OPTION

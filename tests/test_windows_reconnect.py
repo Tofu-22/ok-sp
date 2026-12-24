@@ -110,8 +110,9 @@ class ReconnectTests(unittest.TestCase):
             self.assertTrue(driver.clickable())
             move_mock.assert_called_once_with(100, 100)
             self.assertIsNone(INTERRUPTIONS.hard_stop)
-            # 光标在位但目标被其他窗口挡住：可恢复，并记下被挡位置。
+            # 光标在位但目标被其他窗口挡住（不抢焦点模式下）：可恢复，并记下被挡位置。
             INTERRUPTIONS.clear()
+            driver._no_steal_focus = True
             with self.assertRaisesRegex(WindowTemporarilyBlocked, '目标被遮挡'):
                 driver.clickable()
             self.assertTrue(INTERRUPTIONS.resumable())

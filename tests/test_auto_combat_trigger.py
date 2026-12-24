@@ -325,6 +325,54 @@ class ResilientLiveInputTests(unittest.TestCase):
         self.assertIsNotNone(INTERRUPTIONS.hard_stop)
         INTERRUPTIONS.clear()
 
+    def test_manual_task_reclaims_foreground_and_covered_target(self):
+        driver, ident, _, _ = self._make_driver(allow_pending=True, no_steal_focus=False)
+        fg = [999]
+        under = [999]
+        calls = []
+
+        def set_fg(hwnd):
+            calls.append(hwnd)
+            fg[0] = hwnd
+            under[0] = hwnd
+
+        with patch.object(live.Window, 'identify', return_value=ident), \
+             patch.object(live.win32api, 'GetAsyncKeyState', return_value=0), \
+             patch.object(live.win32gui, 'GetForegroundWindow', side_effect=lambda: fg[0]), \
+             patch.object(live.win32gui, 'SetForegroundWindow', side_effect=set_fg), \
+             patch.object(live.win32gui, 'BringWindowToTop', return_value=None), \
+             patch.object(live.win32gui, 'ClientToScreen', side_effect=lambda h, pt: pt), \
+             patch.object(live.win32gui, 'WindowFromPoint', side_effect=lambda pt: under[0]):
+            driver.check()
+            self.assertEqual(calls, [20])
+            under[0] = 999
+            fg[0] = 999
+            self.assertEqual(driver._target_screen((100, 100)), (100, 100))
+            self.assertEqual(calls, [20, 20])
+
+    def test_no_steal_focus_never_calls_set_foreground_window(self):
+        driver, ident, _, _ = self._make_driver(allow_pending=True, no_steal_focus=True)
+        with patch.object(live.Window, 'identify', return_value=ident), \
+             patch.object(live.win32api, 'GetAsyncKeyState', return_value=0), \
+             patch.object(live.win32gui, 'GetForegroundWindow', return_value=999), \
+             patch.object(live.win32gui, 'SetForegroundWindow') as set_fg:
+            with self.assertRaises(WindowTemporarilyBlocked):
+                driver.check()
+        set_fg.assert_not_called()
+
+    def test_f10_hard_stops_even_when_unfocused(self):
+        driver, ident, _, _ = self._make_driver(allow_pending=True, no_steal_focus=False)
+        INTERRUPTIONS.clear()
+        with patch.object(live.Window, 'identify', return_value=ident), \
+             patch.object(live.win32gui, 'GetForegroundWindow', return_value=999), \
+             patch.object(live.win32gui, 'SetForegroundWindow') as set_fg, \
+             patch.object(live.win32api, 'GetAsyncKeyState', side_effect=lambda k: 0x8000 if k == 0x79 else 0):
+            with self.assertRaisesRegex(RuntimeError, 'F10'):
+                driver.check()
+        set_fg.assert_not_called()
+        self.assertIsNotNone(INTERRUPTIONS.hard_stop)
+        INTERRUPTIONS.clear()
+
     def test_background_manual_override_only_checks_keys_when_game_foreground(self):
         native = SimpleNamespace(is_background=True, is_child_session=False, target=20)
         with patch('win32gui.GetForegroundWindow', return_value=999), \

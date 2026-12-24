@@ -586,9 +586,14 @@ def _controller(native, guard, on_attempt=None):
     import win32gui
 
     def controller(button):
+        reclaim = getattr(native, '_reclaim_foreground', None)
+        allow_reclaim = not getattr(native, '_no_steal_focus', False) and callable(reclaim)
         if button not in ('left', 'right', 'middle'):
             if _cursor_covered(native):
-                raise CursorCovered('鼠标所在位置被其他窗口遮挡')
+                if allow_reclaim:
+                    reclaim(force_top=True)
+                if _cursor_covered(native):
+                    raise CursorCovered('鼠标所在位置被其他窗口遮挡')
             pair = native._key_controller(button)
         else:
             from pynput import mouse
@@ -600,14 +605,20 @@ def _controller(native, guard, on_attempt=None):
                 in_client = 0 <= x < native.size[0] and 0 <= y < native.size[1]
                 if in_client:
                     if win32gui.WindowFromPoint(pos) != native.target:
-                        raise CursorCovered('鼠标所在位置被其他窗口遮挡')
+                        if allow_reclaim:
+                            reclaim(force_top=True)
+                        if win32gui.WindowFromPoint(pos) != native.target:
+                            raise CursorCovered('鼠标所在位置被其他窗口遮挡')
                     break
                 if attempt < 3 and hasattr(native, 'move'):
                     cx, cy = native.size[0] // 2, native.size[1] // 2
                     center = win32gui.ClientToScreen(native.target, (cx, cy))
                     get_abs = getattr(getattr(native, 'capture', None), 'get_abs_cords', None)
-                    if ((get_abs is None or tuple(get_abs(cx, cy)) == center)
-                            and win32gui.WindowFromPoint(center) == native.target):
+                    if get_abs is not None and tuple(get_abs(cx, cy)) != center:
+                        raise CursorCovered('鼠标回中点被遮挡或坐标待确认')
+                    if win32gui.WindowFromPoint(center) != native.target and allow_reclaim:
+                        reclaim(force_top=True)
+                    if win32gui.WindowFromPoint(center) == native.target:
                         native.point = None
                         native.move(cx, cy)
                         time.sleep(.05)

@@ -265,9 +265,11 @@ class TrainingScrollTests(unittest.TestCase):
         self.mouse.scroll.assert_not_called()
 
     def test_focus_loss_after_move_and_backend_error_are_not_retried(self):
+        self.native._no_steal_focus = True
         self.focus.side_effect = [42, 42, 10]
         with self.assertRaisesRegex(RuntimeError, '不在前台'):
             self.native.training_scroll(self.point, self.guard)
+        self.native._no_steal_focus = False
         self.mouse.scroll.assert_not_called()
         self.focus.side_effect = None
         self.mouse.scroll.side_effect = OSError('模拟滚轮错误')

@@ -15,7 +15,7 @@ class HotelTask(CombatTask):
         self.instructions = ('实验功能，自动选人默认关闭。请从大世界、主菜单或旅馆大厅开始，避免从选人页接手时登记到错误难度。'
                              '按设置选择辉煌岁月难度，优先走战斗门，并按主控与流派智能选择催化剂、'
                              '礼宾卡和免费纪念品。跳过补给商人，已进店则退出，不购买。识别到退房结算页后退出，不重新挑战。'
-                             '窗口失焦、遮挡、手动操作或按住 F10 时停止并松开按键。')
+                             '运行中会自动切回游戏前台并接管键鼠，按 F10 停止。')
         for option in (combat.SINGLE, combat.OPTIONAL['dodge'], '大招 Q', '技能 E'):
             self.default_config.pop(option, None)
         hotel_difficulty.configure(self)
