@@ -236,6 +236,40 @@ class RewardApproachTrajectoryTest(unittest.TestCase):
         self.assertIn('已交回转向', r['error'])
         self.assertEqual(r['turns'], 0)
 
+    def test_post_strafe_brief_occlusion_hands_back_expected_direction_only(self):
+        # 14:59 实机：强光旁右移/左移后短暂丢标，重现标记沿预期方向滑入小转区并稳定时应交回转向；
+        # 反向、远端跳位或纵向大幅跳位仍必须拒绝。
+        S = tr.Scene
+        for label, start_x, after_scene in (
+            ('右移后左侧小转', 1030, S('reward_left_small', reward_marker=(764, 190))),
+            ('左移后右侧小转', 890, S('reward_right_small', reward_marker=(1156, 190))),
+        ):
+            with self.subTest(positive=label):
+                start = S('reward_walk', reward_marker=(start_x, 190), reward_distance=2)
+                settled = S('reward_walk', reward_marker=(960, 190), reward_distance=2)
+                script = [start]*3 + [S('reward_world')]*2 + [after_scene]*4 + [settled]*4 + [S('reward_prompt')]*4
+                r = sim.run(tr, sim.Trajectory(label, (0., 7.), script=script))
+                self.assertSafe(r)
+                self.assertIsNone(r['error'], r['inputs'])
+                self.assertEqual(r['f'], 1)
+                self.assertEqual(r['inputs'][-1], 'f')
+                self.assertGreaterEqual(r['turns'], 1)
+
+        start = S('reward_walk', reward_marker=(1030, 190), reward_distance=2)
+        for label, bad_scene in (
+            ('反向小转', S('reward_right_small', reward_marker=(1260, 190))),
+            ('同向远端跳位', S('reward_left_far', reward_marker=(500, 190))),
+            ('同向纵向跳位', S('reward_left_small', reward_marker=(764, 40))),
+        ):
+            with self.subTest(negative=label):
+                script = [start]*3 + [S('reward_world')]*2 + [bad_scene]*400
+                r = sim.run(tr, sim.Trajectory(label, (0., 7.), script=script))
+                self.assertSafe(r)
+                self.assertEqual(r['inputs'], ['d'])
+                self.assertEqual(r['turns'], 0)
+                self.assertEqual(r['f'], 0)
+                self.assertIn('未重获同一领奖标记', r['error'])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -49,6 +49,7 @@ NEAR_AIM_CAP = 6            # 横移跨过目标后改用小幅对准转向（�
 NEAR_AIM_DIVISOR = 2        # 对准转向的起始除数（small 转幅的一半）；换边后再减半，最小 1/16
 NEAR_JUMP_M = 3             # 相邻确认之间距离变化超过此值，视为读数跳变
 NEAR_REACQUIRE = (180, 140) # 同一目标须在上次确认位置附近（横、纵像素）
+NEAR_LATERAL_REACQUIRE_X = 480  # 横移/对准转向后短暂丢标重现时，沿预期方向允许的最大横移像素
 NEAR_HANDOFF_CAP = 4        # 同一场近点交回转向的次数
 
 
@@ -581,7 +582,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
     near = NearBudget()  # 本场近点对齐共用；重入近点不重置，下一场重算
 
     def wait(accepted, timeout=10, *, allow_final_step=False, search_fallback=False, search_edge=None, allow_unread_search=False,
-             defer_world=0.0, reason='未确认历练下一步，停止操作'):
+             defer_world=0.0, return_last_on_timeout=False, reason='未确认历练下一步，停止操作'):
         now = monotonic()
         until = now+timeout
         world_after = now+defer_world
@@ -610,6 +611,8 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                                                          or last.page in accepted):
             # 未读清，或指引只出现一帧（如转向后由屏边变为画内）：仅交给原地重读，不授权输入。
             return Scene()
+        if return_last_on_timeout:
+            return last if last is not None else Scene()
         if direct_only and not receipt.entered:
             raise TrainingSkip(reason)
         raise RuntimeError(reason)
@@ -758,12 +761,22 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
 
         def continuous(v):
             # 与本次进入最近一次连续确认的位置比对；跳到别处的标记不授权移动或转向。
-            # 只有刚做过横移或对准转向、其后每帧都看得到标记时，才容许横坐标大幅变化；
-            # 前进之后或中间丢过标记都要核对横纵两向。无标记的屏边提示无法比对。
+            # 只有刚做过横移或对准转向、其后每帧都看得到标记时，才容许任意横坐标变化；
+            # 若横移/转向后因强光短暂丢标（fresh.reward_marker is None），仅当重现标记沿本次
+            # 动作预期方向落入近点/小转区域且横纵位移均有界时，才视为同一目标；
+            # 前进之后丢标或任意远端跳位仍严格核对横纵两向。无标记的屏边提示无法比对。
             if anchor is None or v.reward_marker is None:
                 return True
             dx, dy = (abs(a-b) for a,b in zip(v.reward_marker, anchor))
-            return dy <= NEAR_REACQUIRE[1] and (lateral_shift or dx <= NEAR_REACQUIRE[0])
+            if dy > NEAR_REACQUIRE[1]:
+                return False
+            if lateral_shift or dx <= NEAR_REACQUIRE[0]:
+                return True
+            shift = v.reward_marker[0] - anchor[0]
+            return (bool(lateral_dir)
+                    and shift * lateral_dir > 0
+                    and dx <= NEAR_LATERAL_REACQUIRE_X
+                    and v.page in ('reward_walk', 'reward_adjacent', 'reward_left_small', 'reward_right_small'))
 
         def same_target(v):
             return movement(v) if continuous(v) else None
@@ -780,6 +793,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         nearest = None
         pending = None      # 上一个移动：(键, 移动前标记, 移动前距离)，待新帧核验
         lateral_shift = False   # 刚横移或对准转向且其后未丢标：容许横坐标跳动
+        lateral_dir = 0         # 横移/对准转向后预期标记横向移动方向：右移/右转为 -1，左移/左转为 +1
         blocked = {}        # 本次进入内不再重复的键及原因
         stalls = {'a': 0, 'd': 0, 'w': 0, 'turn': 0}
         exit_reason = '达到阶段时限'
@@ -869,6 +883,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                     nearest = distance if nearest is None else min(nearest, distance)
                 anchor, anchor_distance = marker, distance
                 lateral_shift = False
+                lateral_dir = 0
                 if (near.stage == '开始对齐' and distance is not None
                         and previous.reward_distance is not None
                         and max(distance, previous.reward_distance) <= 5):
@@ -893,6 +908,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                     if action == 'turn':
                         side = 'right' if marker[0] > 960 else 'left'
                         divisor = near.aim_divisor
+                        lateral_dir = -1 if side == 'right' else 1
                         search.before_turn(fresh, divisor)
                         outcome = native.training_turn(side+'_small', check_budget, divisor=divisor)
                         search.after_turn(outcome, aimed=True)
@@ -901,18 +917,20 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                             task.info_set('历练导航', f'{near.stage}：小幅对准转向 {near.aims}/{NEAR_AIM_CAP}'
                                                       f'（1/{divisor}）')
                         else:
-                            pending, lateral_shift = None, False  # 只移动了鼠标，画面比较基准不变
+                            pending, lateral_shift, lateral_dir = None, False, 0  # 只移动了鼠标，画面比较基准不变
                         if search.exhausted():
                             exit_reason = f'补找预算已用尽：{search.exhausted()}'
                             break
                         next_step = monotonic()+.24
                     elif action == 'w':
+                        lateral_dir = 0
                         native.activity_keys(('w',), .12, check_budget)
                         near.advances += 1
                         next_step = monotonic()+.24
                         if near.advances == 1 or near.advances % 5 == 0:
                             task.info_set('历练导航', f'{near.stage}：对齐后向前 {near.advances}/36；距离 {distance} 米')
                     else:
+                        lateral_dir = -1 if direction == 'd' else 1
                         native.activity_keys((direction,), .12, check_budget)  # 驱动只接受 0.12 秒单键 A/D
                         near.steps[direction] += 1
                         task.info_set('历练导航', f'{near.stage}：{"右" if direction == "d" else "左"}移 '
@@ -1208,8 +1226,23 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
     if view.page == 'travel':
         if not can_pay():
             return '未授权精力，未确认快速移动'
+        travel_targets = {'gate_walk','open_prompt','difficulty','enter'}
         send(view, True)
-        view = wait({'gate_walk','open_prompt','difficulty','enter'}, 32)
+        for _ in range(2):
+            retry = wait(travel_targets, 2.5, return_last_on_timeout=True)
+            if retry.page in travel_targets:
+                view = retry
+                break
+            if retry.page == 'travel' and _same_view(view, retry):
+                again = sample(reward)
+                if again.page == 'travel' and _same_view(view, again):
+                    view = again
+                    send(view, True)
+                    continue
+            view = wait(travel_targets, 32)
+            break
+        else:
+            view = wait(travel_targets, 32)
     view = approach(view, 'gate_walk', 'open_prompt')
     if view.page == 'open_prompt':
         send(view)

@@ -885,3 +885,73 @@ class TrainingRunTest(unittest.TestCase):
         run_case(166, True)
         run_case(164, False)
         run_case(168, False)
+
+    def test_travel_retries_swallowed_click_but_not_during_loading(self):
+        def run_case(mode):
+            self.setUp()
+            self.task.config.update({tr.ALLOW: True, tr.RATE: tr.DOUBLE})
+            now = [0.0]
+            self.task.sleep = lambda dt: now.__setitem__(0, now[0] + dt)
+            state = [tr.Scene('travel', (1624, 986))]
+            travel_clicks = [0]
+            load_until = [None]
+            sent = []
+            native = Mock()
+
+            def click(name, point, guard):
+                guard()
+                sent.append(name)
+                if name == 'training_travel':
+                    travel_clicks[0] += 1
+                    if mode == 'swallowed':
+                        if travel_clicks[0] >= 2:
+                            state[0] = tr.Scene('gate_walk')
+                    else:
+                        state[0] = tr.Scene('unknown')
+                        load_until[0] = now[0] + 3.2
+                elif name == 'training_enter':
+                    state[0] = tr.Scene('battle')
+                elif name == 'training_single':
+                    state[0] = tr.Scene('double', (1132, 762), 240, alternate=(1314, 477))
+                elif name == 'training_confirm':
+                    state[0] = tr.Scene('result', (708, 988), double_badge=True)
+                elif name == 'training_result':
+                    state[0] = tr.Scene('open_prompt')
+
+            def keys(buttons, seconds, guard):
+                guard()
+                sent.append(buttons[0])
+                if state[0].page == 'gate_walk':
+                    state[0] = tr.Scene('open_prompt')
+                elif state[0].page == 'open_prompt':
+                    state[0] = tr.Scene('enter', (1675, 987), 240, 4)
+                elif state[0].page == 'reward_prompt':
+                    state[0] = tr.Scene('double', (1132, 762), 240, alternate=(1314, 477))
+
+            native.click_client.side_effect = click
+            native.activity_keys.side_effect = keys
+
+            def sample(reward=False):
+                if mode == 'loading' and load_until[0] is not None and now[0] >= load_until[0]:
+                    state[0] = tr.Scene('gate_walk')
+                    load_until[0] = None
+                return state[0]
+
+            def fight(*args, training):
+                state[0] = tr.Scene('reward_prompt')
+                return 'done'
+
+            receipt = tr.TrainingReceipt()
+            with patch.object(tr, 'monotonic', side_effect=lambda: now[0]), \
+                    patch.object(tr.combat, 'run_combat', side_effect=fight):
+                result = tr.execute(self.task, native, Mock(), self.journal, sample,
+                                    lambda: None, target=tr.EXERCISE, receipt=receipt, direct_only=False)
+            self.assertTrue(receipt.verified, result)
+            self.assertTrue(receipt.exited, result)
+            self.assertFalse(self.journal.has_pending())
+            return sent.count('training_travel')
+
+        with self.subTest(mode='swallowed'):
+            self.assertEqual(run_case('swallowed'), 2)
+        with self.subTest(mode='loading'):
+            self.assertEqual(run_case('loading'), 1)
