@@ -153,9 +153,29 @@ class HotelFlowTests(unittest.TestCase):
         self.assertEqual(actions.count('hotel_登记入住难度III'),1)
         self.assertEqual(actions.count('combat'),2)
         self.assertIn('目标难度 III',msg)
-        msg, actions = self.simulate([scene('start',(1,9),'III')],config=mode)
-        self.assertIn('最高已解锁',msg)
-        self.assertEqual(actions,[])
+        for cfg in ({'旅馆难度':'最高'}, {'旅馆难度':'最高-X'}):
+            with self.subTest(config=cfg):
+                msg, actions = self.simulate(
+                    [scene('start',(1,9),'III'), scene('battle'),
+                     scene('door',(1,9),'III'), scene('battle'), scene('start',(2,9),'II')],
+                    config=cfg,
+                )
+                self.assertEqual(actions.count('combat'), 2)
+                self.assertIn('目标难度 III', msg)
+
+    def test_highest_midroom_takeover_without_readable_tier_proceeds(self):
+        msg, actions = self.simulate(
+            [scene('door',(2,12),None), scene('paid')],
+            config={'旅馆难度':'最高'},
+        )
+        self.assertEqual(actions, ['w'])
+        self.assertIn('非免费', msg)
+        msg, actions = self.simulate(
+            [scene('door',(2,12),None)],
+            config={'旅馆难度':'最低'},
+        )
+        self.assertEqual(actions, [])
+        self.assertIn('难度 I', msg)
 
     def test_retry_only_reversible_operations(self):
         msg, actions = self.simulate([scene('tier')]*22+[scene('register')]*8+[scene('lobby')]*3)

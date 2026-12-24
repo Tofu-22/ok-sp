@@ -638,23 +638,45 @@ def _in_doorway_threshold(frame):
     b, g, r = cv2.split(frame[:, :, :3])
     gold = (r > 135) & (g > 100) & (cv2.subtract(r, b) > 38) & (cv2.subtract(g, b) > 15)
     strong = gold & (cv2.subtract(r, b) > 75)
-    if not (float(g[200:750, 100:350].mean()) < 55
+    if (float(g[200:750, 100:350].mean()) < 55
             and float(g[200:750, 970:1030].mean()) < 55
             and float(g[100:450, 420:900].mean()) > 55):
-        return None
-    if (int(gold[780:1080, 320:1020].sum()) >= 20000
-            and int(strong[780:1080, 320:1020].sum()) >= 12000):
-        return (720, 920, 420)
-    edge = gold[20:850, 720:980]
-    edge_s = strong[20:850, 720:980]
-    if (int(edge_s.sum()) >= 1200
-            and int(edge.any(axis=1).sum()) >= 220
-            and int(strong[0:200, 450:940].sum()) >= 500):
-        pb = b[20:850, 720:980][edge_s].astype('int16')
-        pg = g[20:850, 720:980][edge_s].astype('int16')
-        pr = r[20:850, 720:980][edge_s].astype('int16')
-        if float((pg - pb).mean()) >= float((pr - pg).mean()):
+        if (int(gold[780:1080, 320:1020].sum()) >= 20000
+                and int(strong[780:1080, 320:1020].sum()) >= 12000):
             return (720, 920, 420)
+        edge = gold[20:850, 720:980]
+        edge_s = strong[20:850, 720:980]
+        if (int(edge_s.sum()) >= 1200
+                and int(edge.any(axis=1).sum()) >= 220
+                and int(strong[0:200, 450:940].sum()) >= 500):
+            pb = b[20:850, 720:980][edge_s].astype('int16')
+            pg = g[20:850, 720:980][edge_s].astype('int16')
+            pr = r[20:850, 720:980][edge_s].astype('int16')
+            if float((pg - pb).mean()) >= float((pr - pg).mean()):
+                return (720, 920, 420)
+    # 角色踏入敞开双开门、门楣刚移出顶边时，核对顶边起垂的窄金光内框与两侧暗门板。
+    bi, gi, ri = b.astype('int16'), g.astype('int16'), r.astype('int16')
+    warm = (ri > 95) & (gi > 68) & (ri - bi > 32) & (gi - bi > 14) & ((gi - bi) >= (ri - gi) * 0.75)
+    strong_jamb = (ri > 125) & (gi > 90) & (ri - bi > 50) & (gi - bi > 20)
+    if (int(warm[0:85, 430:600].any(axis=1).sum()) >= 35
+            and int(strong_jamb[0:150, 430:600].sum()) >= 100):
+        left_edge = warm[0:500, 430:600]
+        row_widths = left_edge.sum(axis=1)
+        active = row_widths[row_widths > 0]
+        if len(active) >= 180 and int(left_edge.sum()) >= 900:
+            import numpy as np
+            if float(np.median(active)) <= 45.0:
+                lb = bi[0:500, 430:600][left_edge]
+                lg = gi[0:500, 430:600][left_edge]
+                lr = ri[0:500, 430:600][left_edge]
+                lp = gi[100:650, 220:430]
+                rp = gi[100:650, 810:990]
+                inter = gi[100:500, 540:780]
+                if (float((lg - lb).mean()) >= float((lr - lg).mean())
+                        and float((lp < 75).mean()) >= 0.70 and float((rp < 75).mean()) >= 0.70
+                        and float(lp.mean()) < 65.0 and float(rp.mean()) < 65.0
+                        and 35.0 <= float(inter.mean()) <= 120.0):
+                    return (720, 920, 420)
     return None
 
 
@@ -710,6 +732,62 @@ def _panel_openings(frame):
         rows = np.flatnonzero(floor.sum(axis=1) >= 32)
         if len(rows)>=30 and floor.sum()>=3000:
             yield 320+x+w//2, 610+int(rows[0]), max(210,w)
+
+
+def _open_double_doorways(frame):
+    """贴近已敞开的双开门时，门底金雾消失，改由柔金门楣、垂向内框金辉、两侧暗门扇及暗门内景交叉定位。"""
+    import cv2
+    import numpy as np
+    if frame is None or getattr(frame, 'shape', ())[:2] != (1080, 1920):
+        return
+    b, g, r = cv2.split(frame[:, :, :3].astype(np.int16))
+    warm = (r > 95) & (g > 68) & (r - b > 32) & (g - b > 14) & ((g - b) >= (r - g) * 0.75)
+    sub_warm = warm[0:360, 320:1600].astype(np.uint8)
+    joined = cv2.morphologyEx(sub_warm, cv2.MORPH_CLOSE, np.ones((5, 21), np.uint8))
+    for x, y, w, h, _ in cv2.connectedComponentsWithStats(joined, connectivity=8)[2][1:]:
+        x, y, w, h = map(int, (x, y, w, h))
+        if not (110 <= w <= 500 and 18 <= h <= 350):
+            continue
+        lx, ly = 320 + x, y
+        if ly > 260:
+            continue
+        top_band = warm[ly:min(ly + 40, ly + h), lx:lx + w]
+        if float(top_band.any(axis=0).mean()) < 0.78:
+            continue
+        comp_w = warm[ly:ly + h, lx:lx + w]
+        if int(comp_w.sum()) < 800:
+            continue
+        strong_px = int(((r[ly:ly + h, lx:lx + w] > 125)
+                         & (g[ly:ly + h, lx:lx + w] > 90)
+                         & (r[ly:ly + h, lx:lx + w] - b[ly:ly + h, lx:lx + w] > 50)).sum())
+        if strong_px < 150:
+            continue
+        cb = b[ly:ly + h, lx:lx + w][comp_w]
+        cg = g[ly:ly + h, lx:lx + w][comp_w]
+        cr = r[ly:ly + h, lx:lx + w][comp_w]
+        if float((cg - cb).mean()) < float((cr - cg).mean()):
+            continue
+        if ly >= 40:
+            above = g[ly - 35:ly - 5, lx + 15:lx + w - 15]
+            if above.size and float(above.mean()) >= 65.0:
+                continue
+        lj_slice = warm[ly:min(550, ly + 350), max(0, lx - 25):lx + 55]
+        rj_slice = warm[ly:min(550, ly + 350), max(0, lx + w - 55):min(1920, lx + w + 25)]
+        if max(int(lj_slice.any(axis=1).sum()), int(rj_slice.any(axis=1).sum())) < 120:
+            continue
+        if max(int(lj_slice.sum()), int(rj_slice.sum())) < 700:
+            continue
+        py1, py2 = ly + 40, min(680, ly + 460)
+        lp = g[py1:py2, max(0, lx - 130):max(1, lx - 15)]
+        rp = g[py1:py2, min(1919, lx + w + 15):min(1920, lx + w + 130)]
+        if lp.size < 2000 or rp.size < 2000:
+            continue
+        if float((lp < 75).mean()) < 0.65 or float((rp < 75).mean()) < 0.65:
+            continue
+        inter = g[ly + 30:min(450, ly + 260), lx + 20:lx + w - 20]
+        if inter.size < 1000 or float((inter < 95).mean()) < 0.70:
+            continue
+        yield lx + w // 2, 650, max(210, min(420, w + 40))
 
 
 def _threshold_openings(frame, *, floor_only=False):
@@ -819,47 +897,50 @@ def _threshold_openings(frame, *, floor_only=False):
     if floor_only:
         yield from floor_glows
         return
-    if not lights and len(fragments) < 2:
-        return
-    edges = list(regions(336, 610, False))
+    found = []
+    if lights or len(fragments) >= 2:
+        edges = list(regions(336, 610, False))
 
-    def dark_panels(left, right, y):
-        # 门槛下的亮地面不属于门板。人物衣摆也会遮挡门板下段。
-        return all((frame[445:min(y,805), start:start+50, 1] < 65).mean() >= .55
-                   for start in (left-65, right+5))
+        def dark_panels(left, right, y):
+            # 门槛下的亮地面不属于门板。人物衣摆也会遮挡门板下段。
+            return all((frame[445:min(y,805), start:start+50, 1] < 65).mean() >= .55
+                       for start in (left-65, right+5))
 
-    if not lights:
-        # 近距离人物遮住了大部分门槛。只有一条长金边及门内两处独立光斑
-        # 同时成立才估计中心，避免单个特效被当作出口。
-        for edge in tall_edges:
-            local = [(x,y) for x,y in fragments if 35 <= abs(x-edge) <= 235]
-            if len(local) != 2:
-                continue
-            (a, y), (b, z) = sorted(local)
-            if not (45 <= b-a <= 135 and abs(y-z) <= 65 and (a-edge)*(b-edge) > 0):
-                continue
-            center = (a+b)//2
-            width = 2*abs(center-edge)
-            if 170 <= width <= 340 and dark_panels(center-width//2, center+width//2, min(y,z)):
-                yield center, min(y,z), width
-        return
-
-    yield from floor_glows
-    for x, _, w in edges:
-        edge = x + w//2
-        # 人物可能将同一扇门的光雾分成多块。同一金边同一侧仅取最远端（最宽）的合法区间。
-        by_side = {'left': [], 'right': []}
-        for a, y, size in lights:
-            for side, left, right in (('right', edge, a+size), ('left', a, edge)):
-                width = right-left
-                if not (170 <= width <= 460 and left-25 <= a and a+size <= right+25):
+        if not lights:
+            # 近距离人物遮住了大部分门槛。只有一条长金边及门内两处独立光斑
+            # 同时成立才估计中心，避免单个特效被当作出口。
+            for edge in tall_edges:
+                local = [(x,y) for x,y in fragments if 35 <= abs(x-edge) <= 235]
+                if len(local) != 2:
                     continue
-                if not dark_panels(left, right, y):
+                (a, y), (b, z) = sorted(local)
+                if not (45 <= b-a <= 135 and abs(y-z) <= 65 and (a-edge)*(b-edge) > 0):
                     continue
-                by_side[side].append(((left+right)//2, y, width))
-        for candidates in by_side.values():
-            if candidates:
-                yield max(candidates, key=lambda p: p[2])
+                center = (a+b)//2
+                width = 2*abs(center-edge)
+                if 170 <= width <= 340 and dark_panels(center-width//2, center+width//2, min(y,z)):
+                    found.append((center, min(y,z), width))
+        else:
+            found.extend(floor_glows)
+            for x, _, w in edges:
+                edge = x + w//2
+                # 人物可能将同一扇门的光雾分成多块。同一金边同一侧仅取最远端（最宽）的合法区间。
+                by_side = {'left': [], 'right': []}
+                for a, y, size in lights:
+                    for side, left, right in (('right', edge, a+size), ('left', a, edge)):
+                        width = right-left
+                        if not (170 <= width <= 460 and left-25 <= a and a+size <= right+25):
+                            continue
+                        if not dark_panels(left, right, y):
+                            continue
+                        by_side[side].append(((left+right)//2, y, width))
+                for candidates in by_side.values():
+                    if candidates:
+                        found.append(max(candidates, key=lambda p: p[2]))
+    for cand in _open_double_doorways(frame):
+        if all(abs(cand[0] - p[0]) > 70 for p in found):
+            found.append(cand)
+    yield from found
 
 
 def portal_aim(portal, *, compensate=False):

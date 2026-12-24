@@ -1071,3 +1071,78 @@ class HotelDoorTest(unittest.TestCase):
                   & (np.arange(681, 772)[:, None] > 730))
         self.frame[681:772, 752:792][corner] = 0
         self.assertEqual(list(hotel_door._threshold_openings(self.frame, floor_only=True)), [(799, 681, 210)])
+
+    def test_open_double_doorway_handoff_and_in_doorway_left_jamb(self):
+        gold = (55, 115, 165)
+        skin = (95, 125, 175)
+        base = np.full((1080, 1920, 3), 30, dtype=np.uint8)
+        base[105:130, 570:735] = gold
+        base[105:330, 565:585] = gold
+        base[130:400, 585:735] = 50
+        self.assertEqual(list(hotel_door._open_double_doorways(base)), [(650, 650, 210)])
+        self.assertEqual(list(hotel_door._threshold_openings(base)), [(650, 650, 210)])
+        self.assertEqual(hotel_door.find_near_portal(base, threshold=True), (650, 650, 210))
+        self.assertEqual(list(hotel_door._threshold_openings(base, floor_only=True)), [])
+
+        # Handoff from clipped top-edge battle label (728, 21) via follow / follow_portal
+        hud_frame = base.copy()
+        rng = np.random.RandomState(7)
+        for box in ((30, 108, 395, 281), (20, 280, 510, 335)):
+            x1, y1, x2, y2 = box
+            hud_frame[y1:y2, x1:x2] = rng.randint(40, 220, (y2 - y1, x2 - x1, 3), dtype=np.uint8)
+        track = hotel_door.DoorTrack(compensate=True)
+        track.kind = '战斗门'
+        track.x, track.y = 728, 21
+        track.scale = 1
+        track.close_approach = True
+        track.hud = tuple(line[4:-4, 4:-4] for line in track._hud(hud_frame))
+        with patch.object(track, '_locate', return_value=None):
+            self.assertEqual(track.follow(hud_frame, walking=True), ('靠近战斗门', 'w'))
+        track.portal = None
+        track.x, track.y = 728, 21
+        self.assertEqual(track.follow_portal(hud_frame), ('横移对准门洞', 'a'))
+
+        shifted = np.full((1080, 1920, 3), 30, dtype=np.uint8)
+        shifted[105:130, 609:774] = gold
+        shifted[105:330, 604:624] = gold
+        shifted[130:400, 624:774] = 50
+        for box in ((30, 108, 395, 281), (20, 280, 510, 335)):
+            x1, y1, x2, y2 = box
+            shifted[y1:y2, x1:x2] = hud_frame[y1:y2, x1:x2]
+        track.portal = None
+        track.x, track.y = 747, 26
+        self.assertEqual(track.follow_portal(shifted), ('靠近战斗门', 'w'))
+
+        # Negative rejections for _open_double_doorways
+        bright_panel = base.copy()
+        bright_panel[150:600, 440:555] = 150
+        self.assertEqual(list(hotel_door._open_double_doorways(bright_panel)), [])
+
+        reddish = base.copy()
+        reddish[105:130, 570:735] = skin
+        reddish[105:330, 565:585] = skin
+        self.assertEqual(list(hotel_door._open_double_doorways(reddish)), [])
+
+        no_jamb = base.copy()
+        no_jamb[130:330, 565:585] = 30
+        self.assertEqual(list(hotel_door._open_double_doorways(no_jamb)), [])
+
+        two_doors = base.copy()
+        two_doors[105:130, 970:1135] = gold
+        two_doors[105:330, 965:985] = gold
+        two_doors[130:400, 985:1135] = 50
+        self.assertIsNone(hotel_door.find_near_portal(two_doors, threshold=True))
+
+        # _in_doorway_threshold left-jamb fallback when lintel scrolls above y=0
+        jamb = np.full((1080, 1920, 3), 30, dtype=np.uint8)
+        jamb[0:300, 500:520] = gold
+        jamb[100:500, 540:780] = 65
+        self.assertEqual(hotel_door._in_doorway_threshold(jamb), (720, 920, 420))
+
+        no_strong = jamb.copy()
+        no_strong[0:150, 500:520] = (60, 80, 110)
+        self.assertIsNone(hotel_door._in_doorway_threshold(no_strong))
+
+        bright_right = jamb.copy()
+        bright_right[100:650, 810:990] = 150
+        self.assertIsNone(hotel_door._in_doorway_threshold(bright_right))

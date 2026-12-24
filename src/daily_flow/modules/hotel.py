@@ -667,9 +667,7 @@ def run_hotel(task, native, lease, journal):
         return None
 
     def stop_reason(frame, raw, tier):
-        if raw is not None and expected is None:
-            return '房间内无法核实最高已解锁档，请从旅馆大厅或登记页启动。'
-        if raw is not None and tier not in (None, expected):
+        if raw is not None and expected is not None and tier not in (None, expected):
             return f'当前显示难度 {tier}，与目标难度 {expected} 不符，已停止。'
         reason = hotel_special.stop_reason(frame, task)
         if run.room or registered or shop_wait or reason == hotel_special.SHOP_PAGE:
@@ -694,11 +692,24 @@ def run_hotel(task, native, lease, journal):
     while True:
         frame, hit = sample()
         raw, tier = hotel_door.room_evidence(frame, task)
-        # 中途接手必须在同一房号连续核实难度；登记后暂时漏读可沿用已复核的目标。
-        if raw and expected and tier == expected and last_tier_room == raw:
-            authorized = True
-        last_tier_room = raw if expected and tier == expected else None
+        # 房间内接手且配置为「最高/最高-X」（expected 为 None）时，直接沿用当前房间，
+        # 连续两帧读到一致难度后顺便锁定为本轮目标，不再要求回大厅核实最高已解锁档。
+        if expected is None and raw and tier:
+            if last_tier_room == (raw, tier):
+                expected = tier
+                authorized = True
+                task.info_set('旅馆目标难度', expected)
+            last_tier_room = (raw, tier)
+        elif expected is not None:
+            # 固定难度（如「最低」）中途接手仍需在同一房号连续核实难度；登记后暂时漏读可沿用已复核的目标。
+            if raw and tier == expected and last_tier_room == raw:
+                authorized = True
+            last_tier_room = raw if tier == expected else None
+        else:
+            last_tier_room = None
         if run.observe(raw):
+            if expected is None:
+                authorized = True
             card_teleporting = card_left_todo = False
             wagon_entering = wagon_left_prompt = False
             entry_sent.clear()
