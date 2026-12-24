@@ -720,6 +720,15 @@ class LiveInput(PynputInteraction):
             if win32gui.WindowFromPoint(pos) != self.target:
                 if not self._no_steal_focus:
                     self._reclaim_foreground(force_top=True)
+                    time.sleep(.05)
+                if win32gui.WindowFromPoint(pos) != self.target:
+                    cx, cy = w // 2, h // 2
+                    dest = win32gui.ClientToScreen(self.target, (cx, cy))
+                    if win32gui.WindowFromPoint(dest) == self.target:
+                        self.move(cx, cy)
+                        time.sleep(.03)
+                        pos = win32gui.GetCursorPos()
+                        x, y = win32gui.ScreenToClient(self.target, pos)
                 if win32gui.WindowFromPoint(pos) != self.target:
                     raise blocked('鼠标所在位置被其他窗口遮挡，等待恢复。')
             return pos, x
@@ -766,8 +775,9 @@ class LiveInput(PynputInteraction):
             if win32gui.WindowFromPoint((actual[0] + chunk, actual[1])) != self.target:
                 if not self._no_steal_focus:
                     self._reclaim_foreground(force_top=True)
+                    time.sleep(.05)
                 if win32gui.WindowFromPoint((actual[0] + chunk, actual[1])) != self.target:
-                    raise RuntimeError('转向落点被其他窗口遮挡，未调整视角')
+                    raise blocked('转向落点被其他窗口遮挡，等待恢复。')
             win32api.mouse_event(win32con.MOUSEEVENTF_MOVE, chunk, 0, 0, 0)
             guard()
             if i + 1 < len(chunks):
@@ -826,6 +836,15 @@ class LiveInput(PynputInteraction):
             if win32gui.WindowFromPoint(pos) != self.target:
                 if not self._no_steal_focus:
                     self._reclaim_foreground(force_top=True)
+                    time.sleep(.05)
+                if win32gui.WindowFromPoint(pos) != self.target:
+                    cx, cy = w // 2, h // 2
+                    dest = win32gui.ClientToScreen(self.target, (cx, cy))
+                    if win32gui.WindowFromPoint(dest) == self.target:
+                        self.move(cx, cy)
+                        time.sleep(.03)
+                        pos = win32gui.GetCursorPos()
+                        x, y = win32gui.ScreenToClient(self.target, pos)
                 if win32gui.WindowFromPoint(pos) != self.target:
                     raise blocked('鼠标所在位置被其他窗口遮挡，等待恢复。')
             return pos, y
@@ -870,8 +889,9 @@ class LiveInput(PynputInteraction):
             if win32gui.WindowFromPoint((actual[0], actual[1] + chunk)) != self.target:
                 if not self._no_steal_focus:
                     self._reclaim_foreground(force_top=True)
+                    time.sleep(.05)
                 if win32gui.WindowFromPoint((actual[0], actual[1] + chunk)) != self.target:
-                    raise RuntimeError('俯仰落点被其他窗口遮挡，未调整俯仰')
+                    raise blocked('俯仰落点被其他窗口遮挡，等待恢复。')
             win32api.mouse_event(win32con.MOUSEEVENTF_MOVE, 0, chunk, 0, 0)
             guard()
             if i + 1 < len(chunks):
@@ -900,6 +920,15 @@ class LiveInput(PynputInteraction):
             if win32gui.WindowFromPoint(pos) != self.target:
                 if not self._no_steal_focus:
                     self._reclaim_foreground(force_top=True)
+                    time.sleep(.05)
+                if win32gui.WindowFromPoint(pos) != self.target:
+                    cx, cy = w // 2, h // 2
+                    dest = win32gui.ClientToScreen(self.target, (cx, cy))
+                    if win32gui.WindowFromPoint(dest) == self.target:
+                        self.move(cx, cy)
+                        time.sleep(.03)
+                        pos = win32gui.GetCursorPos()
+                        x, y = win32gui.ScreenToClient(self.target, pos)
                 if win32gui.WindowFromPoint(pos) != self.target:
                     raise blocked('鼠标所在位置被其他窗口遮挡，等待恢复。')
             return pos, x

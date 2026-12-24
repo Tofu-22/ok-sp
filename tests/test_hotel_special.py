@@ -247,3 +247,25 @@ class FreeSouvenirTests(TestCase):
         self.labels[(1660, 955, 1790, 1019)] = ('F', '确认')
         self.assertEqual(special.free_souvenir(self.frame, self.task, selected_x=special.SOUVENIR_CENTERS[2][0]),
                          ('确认纪念品', special.CHOICE_CONFIRM))
+
+    def test_generic_free_phone_dialogue_advances_and_blocks_cost_or_digits(self):
+        self.labels.clear()
+        self.labels[(36, 88, 213, 185)] = ('7/12', '进度')
+        self.labels[(565, 816, 840, 868)] = ('神秘客房侍者',)
+        self.labels[(570, 864, 1390, 990)] = ('欢迎光临今晚的茶会。',)
+        read = lambda: special.phone_dialogue(self.frame, self.task, (7, 12))
+        self.assertEqual(read(), ('电话对白·继续·欢迎光临今晚的茶会。', (960, 1004)))
+        # Free option
+        self.labels[(1000, 400, 1820, 878)] = ('品尝红茶', '礼貌离开')
+        self.labels[(1280, 488, 1710, 554)] = ('品尝红茶',)
+        self.assertEqual(read(), ('电话对白·选项·品尝红茶', (1430, 521)))
+        # Forbidden keyword or digit in option area or dialogue line blocks click
+        for bad_box, bad_val in (
+            ((1000, 400, 1820, 878), ('支付60银币',)),
+            ((1000, 400, 1820, 878), ('领取60招待券',)),
+            ((1280, 488, 1710, 554), ('消耗体力',)),
+            ((570, 864, 1390, 990), ('需要银币方可继续',)),
+            (special.MODAL_TITLE, ('住宿激励',)),
+        ):
+            with self.subTest(bad=(bad_box, bad_val)), patch.dict(self.labels, {bad_box: bad_val}):
+                self.assertIsNone(read())

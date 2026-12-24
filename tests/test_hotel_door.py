@@ -1146,3 +1146,92 @@ class HotelDoorTest(unittest.TestCase):
         bright_right = jamb.copy()
         bright_right[100:650, 810:990] = 150
         self.assertIsNone(hotel_door._in_doorway_threshold(bright_right))
+
+    def test_four_char_label_wide_template_and_top_edge_y_zero_lock(self):
+        import cv2
+        self.tracking_hud()
+        track = hotel_door.DoorTrack(compensate=True)
+        # Top-edge lock (y=3 < 54) must not crash with negative slice bounds
+        cv2.putText(self.frame, 'BT', (994, 20), cv2.FONT_HERSHEY_SIMPLEX, .6, (255, 255, 255), 2)
+        track.lock(self.frame, 1009, 3, '战斗门')
+        self.assertEqual(track.mark_y_offset, 3)
+        self.assertGreater(track.mark.shape[0], 20)
+        self.assertEqual(track.half_w, 34)
+
+        # Four-char label uses wider template (half_w=52)
+        f = np.full((1080, 1920, 3), 25, dtype=np.uint8)
+        cv2.putText(f, 'SHOP', (1062, 495), cv2.FONT_HERSHEY_SIMPLEX, .7, (255, 255, 255), 2)
+        track.lock(f, 1100, 476, '补给门')
+        self.assertEqual(track.half_w, 52)
+        self.assertIsNotNone(track._locate(f, 80))
+
+        # Ignore a 0.74 noise peak when winner is ~1.0, still reject rival within 0.12 of winner
+        rng = np.random.RandomState(3)
+        bg = rng.randint(15, 35, (1080, 1920, 3), dtype=np.uint8)
+        tpl = np.full((24, 52), 20, dtype=np.uint8)
+        cv2.putText(tpl, 'AB', (8, 19), cv2.FONT_HERSHEY_SIMPLEX, .7, 240, 2)
+        bg[220:244, 934:986] = tpl[:, :, None]
+        track2 = hotel_door.DoorTrack(compensate=True)
+        track2.lock(bg, 960, 220, '补给门')
+        # Add a weaker 0.74-like partial match far away
+        fake_tpl = np.clip(tpl.astype(np.float32) * 0.6, 0, 255).astype(np.uint8)
+        bg[220:244, 700:752] = fake_tpl[:, :, None]
+        with patch.object(cv2, 'matchTemplate', side_effect=lambda area, t, m: (
+                np.where((np.arange(area.shape[0] - t.shape[0] + 1)[:, None] == 20)
+                         & (np.arange(area.shape[1] - t.shape[1] + 1)[None, :] == 200), 0.98,
+                         np.where((np.arange(area.shape[0] - t.shape[0] + 1)[:, None] == 20)
+                                  & (np.arange(area.shape[1] - t.shape[1] + 1)[None, :] == 40), 0.74, 0.1)).astype(np.float32))):
+            res = track2._locate(bg, 200)
+            self.assertIsNotNone(res)
+            self.assertAlmostEqual(res[0], 0.98, places=2)
+        with patch.object(cv2, 'matchTemplate', side_effect=lambda area, t, m: (
+                np.where((np.arange(area.shape[0] - t.shape[0] + 1)[:, None] == 20)
+                         & (np.arange(area.shape[1] - t.shape[1] + 1)[None, :] == 200), 0.95,
+                         np.where((np.arange(area.shape[0] - t.shape[0] + 1)[:, None] == 20)
+                                  & (np.arange(area.shape[1] - t.shape[1] + 1)[None, :] == 40), 0.88, 0.1)).astype(np.float32))):
+            track2.reason = ''
+            self.assertIsNone(track2._locate(bg, 200))
+            self.assertEqual(track2.reason, '门标不唯一')
+
+    def test_ocr_authoritative_resync_when_single_door_template_drifts(self):
+        self.tracking_hud()
+        self.frame[209:224, 942:960] = (200, 120, 80)
+        self.frame[225:238, 942:960] = 210
+        self.frame[211:220, 991:1002] = (155, 55, 120)
+        track = hotel_door.DoorTrack(compensate=True)
+        track.lock(self.frame, 951, 250, '补给门')
+        track.review_choice = False
+        word = SimpleNamespace(name='补给商店', x=951 - 320 - 40, y=250 - 140, width=80, height=24)
+        self.task.ocr.side_effect = lambda frame, **kw: [word] if frame.shape[:2] == (360, 1560) else []
+        def fail_follow(frame, **kw):
+            track.reason = '门标不唯一'
+            return None
+        with patch.object(track, 'follow', side_effect=fail_follow):
+            action = hotel_door.door_action(self.frame, self.task, verified_prompt=True, track=track)
+        self.assertEqual(action, ('对准补给门', 'right_small'))
+        self.assertEqual(track.door_stage, '同门模板重校准')
+
+    def test_low_and_top_edge_door_labels_detected_with_compensate(self):
+        self.tracking_hud()
+        # Low door label (y=476)
+        self.frame[435:452, 1085:1115] = (200, 120, 80)
+        self.frame[453:468, 1085:1115] = 210
+        self.frame[438:450, 1135:1150] = (155, 55, 120)
+        low_word = SimpleNamespace(name='补给商店', x=1100 - 320 - 40, y=476 - 420, width=80, height=24)
+        self.task.ocr.side_effect = lambda frame, **kw: [low_word] if frame.shape[:2] == (160, 1560) else []
+        track_low = hotel_door.DoorTrack(compensate=True)
+        self.assertEqual(hotel_door.door_action(self.frame, self.task, verified_prompt=True, track=track_low)[0], '对准补给门')
+        self.assertEqual((track_low.x, track_low.y), (1100, 476))
+
+        # Top-edge door label (y=3)
+        self.frame[:] = 0
+        self.tracking_hud()
+        self.frame[230:255, 975:1045] = (60, 142, 195)
+        self.frame[75:105, 990:1030] = (60, 142, 195)
+        top_word = SimpleNamespace(name='战斗', x=1009 - 240 - 23, y=3, width=46, height=26)
+        self.task.ocr.side_effect = lambda frame, **kw: [top_word] if frame.shape[:2] == (140, 1440) else []
+        track_top = hotel_door.DoorTrack(compensate=True)
+        with patch.object(hotel_door, '_curtain_under_label', return_value=True):
+            action = hotel_door.door_action(self.frame, self.task, verified_prompt=True, track=track_top)
+        self.assertIsNotNone(action)
+        self.assertEqual((track_top.kind, track_top.x, track_top.y), ('战斗门', 1009, 3))

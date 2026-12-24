@@ -193,8 +193,11 @@ def event_continue(frame, task, *, hud_visible=False):
     return EVENT_CONTINUE
 
 
+_DIALOGUE_FORBIDDEN = ('消耗', '支付', '购买', '扣除', '花费', '兑换', '银币', '招待券', '精力', '终止', '放弃')
+
+
 def phone_dialogue(frame, task, room):
-    """只处理本房接通电话后的对白，未知选项留给玩家。"""
+    """处理本房接通电话后的对白；未知免费事件安全推进，涉及付费/数值选项留给玩家。"""
     if not room or getattr(frame, 'shape', ())[:2] != (1080, 1920):
         return None
     counter = _read(frame, task, 36, 88, 213, 185)
@@ -226,6 +229,21 @@ def phone_dialogue(frame, task, room):
         return '电话对白·备餐', advance
     if speaker == '希尔伯特旅馆' and '香气扑鼻的烤肉' in line:
         return '电话对白·用餐', advance
+    if speaker != '地狱厨神':
+        if _read(frame, task, *MODAL_TITLE):
+            return None
+        if any(w in speaker + line for w in _DIALOGUE_FORBIDDEN):
+            return None
+        rows = ''.join(_read(frame, task, 1000, 400, 1820, 878))
+        if rows in ('', '米'):
+            return f'电话对白·继续·{line[:10]}', advance
+        if any(w in rows for w in _DIALOGUE_FORBIDDEN) or any(ch.isdigit() for ch in rows):
+            return None
+        first = ''.join(_read(frame, task, 1280, 488, 1710, 554))
+        if (first and any('\u4e00' <= ch <= '\u9fff' for ch in first)
+                and not any(w in first for w in _DIALOGUE_FORBIDDEN)
+                and not any(ch.isdigit() for ch in first)):
+            return f'电话对白·选项·{first[:8]}', (1430, 521)
     return None
 
 

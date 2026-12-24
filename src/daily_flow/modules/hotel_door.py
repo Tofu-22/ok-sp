@@ -443,7 +443,7 @@ def _read_doors(frame, task, left, top, right, groups, *, near=False, seen=None,
         center = word.center()[0]
         label_y = word.y
         if not (20 <= word.width <= 130 and 10 <= word.height <= 75
-                and max(MIN_LABEL_X,left+45) <= center <= min(1780, right-45) and y_lo <= label_y <= 440):
+                and max(MIN_LABEL_X,left+45) <= center <= min(1780, right-45) and y_lo <= label_y <= 545):
             continue
         if near and label_y >= 170:
             continue
@@ -496,6 +496,11 @@ def door_action(frame, task, *, verified_prompt=False, track=None):
         # Even if a central boss/shop/elite/event is already readable, check
         # the left HUD edge before treating it as the only confirmed route.
         read(240, 140, 620)
+    if needs_more() and track is not None and track.compensate:
+        # 仰角偏高时门标落在 y=420..545，俯角偏低时落在 y=0..65（高度避开 155 哨兵值）。
+        read(320, 420, 1880, bottom=580, min_y=420)
+    if needs_more() and track is not None and track.compensate:
+        read(240, 0, 1680, near=True, bottom=140, min_y=0)
     if track is not None and track.in_shop_room:
         # A merchant may carry the same label as a real shop door.
         groups['补给门'] = [(x,y) for x,y in groups['补给门'] if _supply_marker(frame,x,y)]
@@ -583,6 +588,15 @@ def door_action(frame, task, *, verified_prompt=False, track=None):
             track.review_choice = False
             return follow
         track.x, track.y, track.scale = previous
+        if (track.compensate and len(positions) == 1
+                and track.reason in ('门标失配', '门标不唯一')
+                and track._hud_matches(frame)):
+            nx, ny = nearby[0]
+            track.lock(frame, nx, ny, track.kind)
+            track.template_reads = 0
+            track.review_choice = False
+            track.door_stage = '同门模板重校准'
+            return track.direction()
         track.door_stage = track.reason or 'OCR 与原门跟踪位置不一致'
         track.block_search = True
         return None
@@ -1073,6 +1087,16 @@ class DoorTrack:
             yield cv2.threshold(cv2.cvtColor(frame[t:b,l:r,:3], cv2.COLOR_BGR2GRAY),
                                  135, 255, cv2.THRESH_TOZERO)[1]
 
+    def _hud_matches(self, frame):
+        import cv2
+        if not getattr(self, 'hud', None):
+            return False
+        return all(
+            original.std() >= 10
+            and cv2.matchTemplate(current, original, cv2.TM_CCOEFF_NORMED).max() >= .70
+            for original, current in zip(self.hud, self._hud(frame))
+        )
+
     def lock(self, frame, x, y, kind):
         import cv2
         self.kind = kind
@@ -1082,10 +1106,16 @@ class DoorTrack:
         if self.prompt_missing and self.hud[2].std() < 10:
             self.hud = self.hud[:2]
         self.x, self.y = x, y
-        self.mark = cv2.cvtColor(frame[y-54:y+25,x-34:x+34,:3], cv2.COLOR_BGR2GRAY)
-        # 远处战斗门逐渐放大，钩索光圈会独立移动。只缩放初次 OCR 确认的字样，
-        # 各门型均可按字样缩放，独立复核图标或门洞，字样不清时匹配整块门标。
-        text = cv2.GaussianBlur(self.mark, (5,5), 1)[54:78,11:-11]
+        self.half_w = 52 if kind != '战斗门' else 34
+        y0, y1 = max(0, y - 54), min(1080, y + 25)
+        x0, x1 = max(0, x - self.half_w), min(1920, x + self.half_w)
+        self.mark_y_offset = y - y0
+        self.mark = cv2.cvtColor(frame[y0:y1, x0:x1, :3], cv2.COLOR_BGR2GRAY)
+        # 远处门标逐渐放大，钩索光圈会独立移动。保留 4 字门标完整宽度，
+        # 减轻平滑避免砖墙产生伪峰，并安全裁剪贴近顶边的门标。
+        ty0 = y - y0
+        ty1 = min(self.mark.shape[0], ty0 + 24)
+        text = cv2.GaussianBlur(self.mark, (3, 3), 0.8)[ty0:ty1, 11:-11]
         self.labels = []
         if text.std() >= 15:
             for i in range(-1, 19):
@@ -1101,17 +1131,19 @@ class DoorTrack:
         import cv2
         # 相邻帧只在当前尺寸附近搜索，不允许另一个相似目标接管跟踪。
         labels = self.labels[max(0,self.scale-1):self.scale+3]
-        width = 64 if labels else 34
+        half_w = getattr(self, 'half_w', 34)
+        width = max(64, half_w + 16) if labels else half_w
+        mark_y_offset = getattr(self, 'mark_y_offset', 54)
         left, right = max(240, self.x-reach-width), min(1880, self.x+reach+width)
         top = max(0, self.y-(80 if labels else 134))
-        bottom = min(500, self.y+(130 if labels else 105))
+        bottom = min(590, self.y+(130 if labels else 105))
         if bottom <= top or right <= left:
             return None
         area = cv2.cvtColor(frame[top:bottom,left:right,:3], cv2.COLOR_BGR2GRAY)
         if labels:
-            area = cv2.GaussianBlur(area, (5,5), 1)
+            area = cv2.GaussianBlur(area, (3, 3), 0.8)
         threshold = .72
-        found = None
+        hits = []
         for index, template in enumerate(labels or [self.mark], max(0,self.scale-1)):
             if area.shape[0] < template.shape[0] or area.shape[1] < template.shape[1]:
                 continue
@@ -1120,14 +1152,21 @@ class DoorTrack:
             if best < threshold:
                 continue
             scores[max(0,v-16):v+17,max(0,u-16):u+17] = 0
+            second = float(scores.max())
             x = left+u+template.shape[1]//2
-            y = top+v+(0 if labels else 54)
-            if scores.max() >= threshold or (found and (abs(x-found[1]) > 16 or abs(y-found[2]) > 16)):
-                self.reason = '门标不唯一'
-                return None
-            if not found or best > found[0]:
-                found = best, x, y, index
-        return found
+            y = top+v+(0 if labels else mark_y_offset)
+            hits.append((best, second, x, y, index))
+        if not hits:
+            return None
+        winner = max(hits, key=lambda h: h[0])
+        wbest, wsec, wx, wy, widx = winner
+        rival_floor = max(threshold, wbest - 0.12)
+        if wsec >= rival_floor or any(
+                (abs(mx - wx) > 16 or abs(my - wy) > 16) and b >= rival_floor
+                for b, _, mx, my, _ in hits):
+            self.reason = '门标不唯一'
+            return None
+        return wbest, wx, wy, widx
 
     def begin_crossing(self):
         self.review_choice = False
@@ -1170,9 +1209,8 @@ class DoorTrack:
         if not self.kind or frame is None or frame.shape[:2] != (1080,1920):
             return None
         self.reason = '房号、难度或选门提示变化'
-        for original, current in zip(self.hud, self._hud(frame)):
-            if original.std() < 10 or cv2.matchTemplate(current, original, cv2.TM_CCOEFF_NORMED).max() < .70:
-                return None
+        if not self._hud_matches(frame):
+            return None
         # 近门字样会从顶部移出。仅持键中可延续同一门洞，不能用门框起步或转向。
         if walking and self.portal:
             self.reason = '近门不再可见'
@@ -1250,8 +1288,8 @@ class DoorTrack:
         if abs(x-self.x) > reach or abs(y-self.y) > 80:
             return None
         self.reason = '门标图案未确认'
-        min_y = 20 if self.close_approach else 55
-        if not (MIN_LABEL_X <= x <= 1780 and min_y <= y <= 440 and _marker(frame, x, y, self.kind)):
+        min_y = 0 if (self.close_approach or self.y < 55) else 55
+        if not (MIN_LABEL_X <= x <= 1780 and min_y <= y <= 545 and _marker(frame, x, y, self.kind)):
             if walking and self.y <= 110:
                 return self._continue_threshold(frame)
             return None
@@ -1346,9 +1384,8 @@ class DoorTrack:
             self.hud = tuple(line[4:-4, 4:-4] for line in self._hud(frame))
         else:
             self.reason = '房号、难度或选门提示变化'
-            for original, current in zip(self.hud, self._hud(frame)):
-                if original.std() < 10 or cv2.matchTemplate(current, original, cv2.TM_CCOEFF_NORMED).max() < .70:
-                    return None
+            if not self._hud_matches(frame):
+                return None
         self.crossing = False
         portal = find_near_portal(frame, threshold=bool(self.compensate and self.kind and self.close_approach))
         in_doorway = False

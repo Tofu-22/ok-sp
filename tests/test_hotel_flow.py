@@ -899,7 +899,7 @@ class HotelFlowTests(unittest.TestCase):
         self.assertIn('房号', reason)
 
     def test_scan_triggers_hotel_pitch_once_at_scan_8(self):
-        frames = [scene('seen', (1, 8), 'I')] * 40 + [scene('paid')] * 4
+        frames = [scene('seen', (1, 8), 'I')] * 60 + [scene('paid')] * 4
         index = 0
         now = [0.0]
         pitch_calls = []
@@ -958,7 +958,7 @@ class HotelFlowTests(unittest.TestCase):
         finally:
             for p in reversed(patches):
                 p.stop()
-        self.assertEqual(pitch_calls, [-300])
+        self.assertEqual(pitch_calls, [-300, 540])
         self.assertEqual(scan_count[0], hotel.MAX_SCANS)
 
     def test_resume_room_clicks_once_and_authorizes_midrun_room(self):
@@ -976,3 +976,221 @@ class HotelFlowTests(unittest.TestCase):
         )
         self.assertEqual(actions, ['hotel_续订客房难度IV'])
         self.assertIn('未重复提交', msg)
+
+    def test_center_lost_lock_and_ambiguous_lock_relock_without_deadlock(self):
+        # (a) 画面中线失联锁定 (x=912, visible=0) 在 4 次 miss 后重置并开始扫视
+        tracks_a = []
+        scans_a = []
+
+        def dir_a(frame, *args, track=None, **kwargs):
+            if track is not None:
+                tracks_a.append(track)
+            if frame[0] == 'seen':
+                if track is not None and len({id(t) for t in tracks_a}) == 1:
+                    track.kind, track.x, track.y = '事件门', 912, 233
+                    track.door_counts = (0, 0)
+                    track.other_counts = (0, 0)
+                    track.door_stage = '原锁定门未被识别'
+                elif track is not None:
+                    track.door_counts = (0, 0)
+                    track.other_counts = (0, 0)
+                return None
+            if frame[0] == 'door':
+                if track is not None:
+                    track.kind, track.x, track.y = '战斗门', 900, 220
+                    track.door_counts = (1, 0)
+                    track.other_counts = (0, 0)
+                return ('靠近战斗门', 'w')
+            return None
+
+        frames_a = [scene('seen', (2, 12), 'I')] * 10 + [scene('door', (2, 12), 'I')] * 3 + [scene('paid')] * 2
+        it_a = iter(frames_a)
+        now = [0.0]
+        win = SimpleNamespace(hwnd=1)
+        task_a = SimpleNamespace(
+            config={},
+            executor=SimpleNamespace(feature_set=object(), method=SimpleNamespace(hwnd_window=win)),
+            next_frame=lambda: next(it_a, scene('paid')),
+            sleep=lambda n: now.__setitem__(0, now[0] + n),
+            check_exit_policy=lambda: None,
+            info_set=Mock(),
+        )
+        native_a = SimpleNamespace(
+            target=1, size=(1920, 1080), hwnd_window=win, check=lambda: None,
+            send_reward_esc=lambda g: None, hotel_scroll=lambda g, n, v: 0,
+            click_client=lambda l, p, g: None,
+            activity_keys=lambda k, s, g, release_when=None: None,
+            hotel_turn=lambda d, g: 'turned',
+            hotel_turn_step=lambda step, g: (scans_a.append(step) or 'turned'),
+        )
+        with (patch.object(hotel, 'FrameGate', return_value=SimpleNamespace(accept=lambda f, *a, **kw: f)),
+              patch.object(hotel, 'monotonic', side_effect=lambda: now[0]),
+              patch.object(hotel, 'check_key_runtime'),
+              patch.object(hotel.battle_mode, 'available', return_value=True),
+              patch.object(hotel.battle_mode, 'ensure_simple'),
+              patch.object(hotel.battle_mode, 'classify', return_value=('in_combat', None)),
+              patch.object(hotel.hotel_entry, 'entry_action', return_value=None),
+              patch.object(hotel.hotel_entry, 'room_start', return_value=False),
+              patch.object(hotel.hotel_cards, 'cards_action', return_value=None),
+              patch.object(hotel.hotel_door, 'room_evidence', side_effect=lambda f, *a: f[1:]),
+              patch.object(hotel.hotel_door, 'room_prompt', side_effect=lambda f, *a, **kw: f[0] in ('seen', 'door')),
+              patch.object(hotel.hotel_door, 'door_action', side_effect=dir_a),
+              patch.object(hotel.hotel_door.DoorTrack, 'follow', side_effect=dir_a),
+              patch.object(hotel.hotel_special, 'stop_reason', side_effect=lambda f, *a: '非免费，停止' if f[0] == 'paid' else None),
+              patch.object(hotel.combat, 'Player', return_value=SimpleNamespace(step=lambda f, *a: {'page': 'unknown'}))):
+            hotel.run_hotel(task_a, native_a, SimpleNamespace(assert_valid=lambda: None), SimpleNamespace(assert_clear=lambda: None))
+        self.assertGreaterEqual(len({id(t) for t in tracks_a}), 2)
+        self.assertTrue(scans_a)
+
+        # (b) 门标不唯一 / 只看到其他门 交替出现 (visible=1) 仍会在第 4 次 miss 后重锁并推进
+        tracks_b = []
+        stages_b = iter(['门标不唯一', '只看到其他门，原锁定门不在局部', '门标不唯一', '原锁定门未被识别'])
+
+        def dir_b(frame, *args, track=None, **kwargs):
+            if track is not None:
+                tracks_b.append(track)
+            if frame[0] == 'seen':
+                if track is not None:
+                    track.kind, track.x, track.y = '补给门', 976, 421
+                    track.door_counts = (0, 1)
+                    track.other_counts = (0, 0)
+                    track.door_stage = next(stages_b, '门标不唯一')
+                return None
+            if frame[0] == 'door':
+                if track is not None:
+                    track.kind, track.x, track.y = '补给门', 950, 320
+                    track.door_counts = (0, 1)
+                    track.other_counts = (0, 0)
+                return ('靠近补给门', 'w')
+            return None
+
+        with patch.object(self, 'direction', side_effect=dir_b):
+            msg, actions = self.simulate(
+                [scene('seen', (3, 12), 'I')] * 6 + [scene('door', (3, 12), 'I')] * 3 + [scene('paid')] * 2,
+                count=1, enable_step_turn=True,
+            )
+        self.assertEqual(actions, ['w'])
+        self.assertEqual(len({id(t) for t in tracks_b}), 2)
+        self.assertIn('非免费', msg)
+
+    def test_extreme_y_door_triggers_pitch_adjustment_then_walks(self):
+        for y_val, expected_dy in ((3, -220), (476, 220)):
+            with self.subTest(y=y_val):
+                pitches = []
+                walked = []
+                def direction(frame, *args, track=None, **kwargs):
+                    if frame[0] == 'extreme' and track is not None:
+                        track.kind, track.x, track.y = '战斗门', 930, y_val
+                        track.door_counts = (1, 0)
+                        track.other_counts = (0, 0)
+                        return ('靠近战斗门', 'w')
+                    if frame[0] == 'normal' and track is not None:
+                        track.kind, track.x, track.y = '战斗门', 930, 220
+                        track.door_counts = (1, 0)
+                        track.other_counts = (0, 0)
+                        return ('靠近战斗门', 'w')
+                    return None
+                frames = [scene('extreme', (2, 12), 'I')] * 4 + [scene('normal', (2, 12), 'I')] * 4 + [scene('paid')] * 2
+                it = iter(frames)
+                now = [0.0]
+                win = SimpleNamespace(hwnd=1)
+                task = SimpleNamespace(
+                    config={},
+                    executor=SimpleNamespace(feature_set=object(), method=SimpleNamespace(hwnd_window=win)),
+                    next_frame=lambda: next(it, scene('paid')),
+                    sleep=lambda n: now.__setitem__(0, now[0] + n),
+                    check_exit_policy=lambda: None,
+                    info_set=Mock(),
+                )
+                native = SimpleNamespace(
+                    target=1, size=(1920, 1080), hwnd_window=win, check=lambda: None,
+                    send_reward_esc=lambda g: None, hotel_scroll=lambda g, n, v: 0,
+                    click_client=lambda l, p, g: None,
+                    activity_keys=lambda k, s, g, release_when=None: walked.append(k[0]),
+                    hotel_turn=lambda d, g: 'turned',
+                    hotel_turn_step=lambda step, g: 'turned',
+                    hotel_pitch=lambda dy, g: (pitches.append(dy) or 'pitched'),
+                )
+                with (patch.object(hotel, 'FrameGate', return_value=SimpleNamespace(accept=lambda f, *a, **kw: f)),
+                      patch.object(hotel, 'monotonic', side_effect=lambda: now[0]),
+                      patch.object(hotel, 'check_key_runtime'),
+                      patch.object(hotel.battle_mode, 'available', return_value=True),
+                      patch.object(hotel.battle_mode, 'ensure_simple'),
+                      patch.object(hotel.battle_mode, 'classify', return_value=('in_combat', None)),
+                      patch.object(hotel.hotel_entry, 'entry_action', return_value=None),
+                      patch.object(hotel.hotel_entry, 'room_start', return_value=False),
+                      patch.object(hotel.hotel_cards, 'cards_action', return_value=None),
+                      patch.object(hotel.hotel_door, 'room_evidence', side_effect=lambda f, *a: f[1:]),
+                      patch.object(hotel.hotel_door, 'room_prompt', side_effect=lambda f, *a, **kw: f[0] in ('extreme', 'normal')),
+                      patch.object(hotel.hotel_door, 'door_action', side_effect=direction),
+                      patch.object(hotel.hotel_door.DoorTrack, 'follow', side_effect=lambda f, **kw: ('靠近战斗门', 'w') if f[0] == 'normal' else None),
+                      patch.object(hotel.hotel_special, 'stop_reason', side_effect=lambda f, *a: '非免费，停止' if f[0] == 'paid' else None),
+                      patch.object(hotel.combat, 'Player', return_value=SimpleNamespace(step=lambda f, *a: {'page': 'unknown'}))):
+                    msg = hotel.run_hotel(task, native, SimpleNamespace(assert_valid=lambda: None), SimpleNamespace(assert_clear=lambda: None))
+                self.assertEqual(pitches, [expected_dy])
+                self.assertEqual(walked, ['w'])
+                self.assertIn('非免费', msg)
+
+    def test_window_temporarily_blocked_recovers_without_aborting_hotel(self):
+        from src.daily_flow.window_retry import WindowTemporarilyBlocked
+
+        def run_case(fail_count):
+            attempts = [0]
+            walked = []
+            def step_turn(step, g):
+                attempts[0] += 1
+                if attempts[0] <= fail_count:
+                    raise WindowTemporarilyBlocked('鼠标所在位置被其他窗口遮挡，等待恢复。')
+                return 'turned'
+            def direction(frame, *args, track=None, **kwargs):
+                if frame[0] == 'turn':
+                    if track is not None:
+                        track.kind, track.x, track.y = '战斗门', 1200, 220
+                    return ('对准战斗门', 'right')
+                if frame[0] == 'door':
+                    if track is not None:
+                        track.kind, track.x, track.y = '战斗门', 900, 220
+                    return ('靠近战斗门', 'w')
+                return None
+            frames = [scene('turn', (2, 12), 'I')] * 30 + [scene('door', (2, 12), 'I')] * 4 + [scene('paid')] * 2
+            it = iter(frames)
+            now = [0.0]
+            win = SimpleNamespace(hwnd=1)
+            task = SimpleNamespace(
+                config={},
+                executor=SimpleNamespace(feature_set=object(), method=SimpleNamespace(hwnd_window=win)),
+                next_frame=lambda: next(it, scene('paid')),
+                sleep=lambda n: now.__setitem__(0, now[0] + n),
+                check_exit_policy=lambda: None,
+                info_set=Mock(),
+            )
+            native = SimpleNamespace(
+                target=1, size=(1920, 1080), hwnd_window=win, check=lambda: None,
+                send_reward_esc=lambda g: None, hotel_scroll=lambda g, n, v: 0,
+                click_client=lambda l, p, g: None,
+                activity_keys=lambda k, s, g, release_when=None: walked.append(k[0]),
+                hotel_turn=lambda d, g: 'turned',
+                hotel_turn_step=step_turn,
+            )
+            with (patch.object(hotel, 'FrameGate', return_value=SimpleNamespace(accept=lambda f, *a, **kw: f)),
+                  patch.object(hotel, 'monotonic', side_effect=lambda: now[0]),
+                  patch.object(hotel, 'check_key_runtime'),
+                  patch.object(hotel.battle_mode, 'available', return_value=True),
+                  patch.object(hotel.battle_mode, 'ensure_simple'),
+                  patch.object(hotel.battle_mode, 'classify', return_value=('in_combat', None)),
+                  patch.object(hotel.hotel_entry, 'entry_action', return_value=None),
+                  patch.object(hotel.hotel_entry, 'room_start', return_value=False),
+                  patch.object(hotel.hotel_cards, 'cards_action', return_value=None),
+                  patch.object(hotel.hotel_door, 'room_evidence', side_effect=lambda f, *a: f[1:]),
+                  patch.object(hotel.hotel_door, 'room_prompt', side_effect=lambda f, *a, **kw: f[0] in ('turn', 'door')),
+                  patch.object(hotel.hotel_door, 'door_action', side_effect=direction),
+                  patch.object(hotel.hotel_door.DoorTrack, 'follow', side_effect=direction),
+                  patch.object(hotel.hotel_special, 'stop_reason', side_effect=lambda f, *a: '非免费，停止' if f[0] == 'paid' else None),
+                  patch.object(hotel.combat, 'Player', return_value=SimpleNamespace(step=lambda f, *a: {'page': 'unknown'}))):
+                return hotel.run_hotel(task, native, SimpleNamespace(assert_valid=lambda: None), SimpleNamespace(assert_clear=lambda: None)), walked, attempts[0]
+
+        msg, walked, attempts = run_case(2)
+        self.assertGreaterEqual(attempts, 3)
+        self.assertIn('非免费', msg)
+        with self.assertRaises(WindowTemporarilyBlocked):
+            run_case(6)
