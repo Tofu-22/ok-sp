@@ -625,7 +625,9 @@ class ChildInputBase:
         elif keys == ("f",):
             allowed = seconds == .06 and release_when is None
         elif keys in (("a",), ("d",)):
-            allowed = seconds == .12 and release_when is None
+            allowed = (seconds == .12 and release_when is None) or (
+                callable(release_when) and 0 < seconds <= 2.5
+            )
         elif keys == ("w",) and release_when is not None:
             allowed = callable(release_when) and 0 < seconds <= 6.
         else:

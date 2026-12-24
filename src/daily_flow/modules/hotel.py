@@ -22,7 +22,7 @@ from src.daily_flow.ocr import read_region_words as _read
 from src.daily_flow.template_match import Feature, unique_hit
 from src.daily_flow.window_retry import WindowTemporarilyBlocked
 
-MOVE_TARGETS = ('left', 'right', 'left_small', 'right_small', 'w', 'a', 'd', 'pitch_up', 'pitch_down')
+MOVE_TARGETS = ('left', 'right', 'left_small', 'right_small', 'w', 'a', 'd', 'pitch_up', 'pitch_down', 'reposition_a', 'reposition_d')
 ROOM_WALK_SECONDS = 14.
 WALK_SECONDS = 6.
 # 两次日志从起步到门标消失约 4 秒。按实际按住 W 的累计时长估计半程。
@@ -30,6 +30,7 @@ FIRST_LEG_SECONDS = 2.
 MAX_TURNS = 55
 MAX_STEPS = 45
 MAX_SCANS = 24
+MAX_SCAN_REPOSITIONS = 4
 MAX_RELOCKS = 16
 TURN_MIN_STEP = 30
 TURN_FIRST_MAX_STEP = 320
@@ -182,6 +183,50 @@ def _walk(native, guard, track, action, seconds, *, turn_ctrl=None, side=None):
     return reason
 
 
+def _strafe_reposition(native, guard, frame, key, seconds):
+    """环视或遭遇视差遮挡时的有界侧移，切房或 HUD 失效即松键。"""
+    capture = getattr(native, 'capture', None)
+    can_probe = (
+        capture is not None
+        and callable(getattr(capture, 'get_frame_for_probe', None))
+        and hasattr(frame, '__array_interface__')
+        and getattr(frame, 'shape', ())[:2] == (1080, 1920)
+    )
+    if not can_probe:
+        native.activity_keys((key,), seconds, guard, release_when=lambda: False)
+        return
+    import cv2
+    gate = FrameGate()
+    ref_hud = cv2.threshold(
+        cv2.cvtColor(frame[140:185, 50:160, :3], cv2.COLOR_BGR2GRAY),
+        135, 255, cv2.THRESH_TOZERO,
+    )[1]
+    tpl = ref_hud[4:-4, 4:-4]
+    last_probe = -1.0
+
+    def release():
+        nonlocal last_probe
+        now = monotonic()
+        if now - last_probe < .12:
+            return False
+        last_probe = now
+        live = capture.get_frame_for_probe(.080)
+        if live is None:
+            return True
+        cur = gate.accept(live, client_size=native.size)
+        if cur is None or getattr(cur, 'shape', ())[:2] != (1080, 1920):
+            return True
+        if tpl.std() < 10:
+            return False
+        cur_hud = cv2.threshold(
+            cv2.cvtColor(cur[140:185, 50:160, :3], cv2.COLOR_BGR2GRAY),
+            135, 255, cv2.THRESH_TOZERO,
+        )[1]
+        return float(cv2.matchTemplate(cur_hud, tpl, cv2.TM_CCOEFF_NORMED).max()) < .65
+
+    native.activity_keys((key,), seconds, guard, release_when=release)
+
+
 def _reacquire(task, sample, track, action, reason):
     """松键后短暂等待特效消退；只有连续两帧重新确认原目标才能恢复。"""
     transient = ('门标失配', '门标图案未确认')
@@ -288,12 +333,17 @@ def run_hotel(task, native, lease, journal):
 
     run = HotelProgress()
     prepared = authorized = registered = roster_registered = False
+    midrun_logged = False
     expected = hotel_difficulty.target(task.config, None)
     last_tier_room = None
     previous = last_entry = last_problem = None
     turns = seeks = steps = misses = door_misses = scans = 0
     scan_pitch_stage = 0
     scan_pitch_retries = 0
+    scan_repositions = 0
+    scan_reposition_stage = 0
+    reposition_last_key = None
+    same_dir_repositions = 0
     door_pitches = 0
     block_retries = 0
     card_teleporting = card_left_todo = False
@@ -632,6 +682,13 @@ def run_hotel(task, native, lease, journal):
                         and abs(track.x-960) > 90 and stale_turns < 2 and seeks < 8):
                     search_label = '寻找' + track.kind
                     return search_label, 'left_small' if track.x < 960 else 'right_small'
+                if (use_step_turn and door_misses >= 2 and not track.kind and not track.block_search
+                        and not visible and getattr(track, 'occluded_hint', None) in ('a', 'd')
+                        and scan_repositions < MAX_SCAN_REPOSITIONS):
+                    hint_key = track.occluded_hint
+                    if reposition_last_key == hint_key and same_dir_repositions >= 2:
+                        hint_key = 'a' if hint_key == 'd' else 'd'
+                    return '侧移错开遮挡寻找门', 'reposition_' + hint_key
                 if (door_misses >= (2 if use_step_turn else 3) and not track.kind and not track.block_search
                         and not visible and scans < MAX_SCANS
                         and turns < MAX_TURNS):
@@ -678,9 +735,7 @@ def run_hotel(task, native, lease, journal):
                 return '复核左侧光幕', 'left_small'
         return None
 
-    def stop_reason(frame, raw, tier):
-        if raw is not None and expected is not None and tier not in (None, expected):
-            return f'当前显示难度 {tier}，与目标难度 {expected} 不符，已停止。'
+    def stop_reason(frame, raw=None, tier=None):
         reason = hotel_special.stop_reason(frame, task)
         if run.room or registered or shop_wait or reason == hotel_special.SHOP_PAGE:
             return reason
@@ -695,34 +750,28 @@ def run_hotel(task, native, lease, journal):
             kind = action[0][2:]
             if '确认' + kind in run.sent:
                 names = hotel_cards.group_names(frame, task, kind)
-        # 房间已授权且错误难度已由 stop_reason 拦截，移动动作不因难度文字在 None/已授权间闪烁丢帧。
-        effective_tier = (None if run.room and authorized and action
-                          and action[1] in MOVE_TARGETS
-                          else tier)
+        # 房间已确认后，不再把难度文字纳入动作签名，避免 OCR 在 None/误读间闪烁导致丢帧。
+        effective_tier = None if run.room and authorized else tier
         return raw, effective_tier, action, names
 
     while True:
         try:
             frame, hit = sample()
             raw, tier = hotel_door.room_evidence(frame, task)
-            # 房间内接手且配置为「最高/最高-X」（expected 为 None）时，直接沿用当前房间，
-            # 连续两帧读到一致难度后顺便锁定为本轮目标，不再要求回大厅核实最高已解锁档。
+            # 房间内仅被动记录可读到的难度供日志展示；已进入房间（含中途接手与续订）后
+            # 不再以房间 HUD 难度文字阻塞授权或中止本轮任务。
             if expected is None and raw and tier:
                 if last_tier_room == (raw, tier):
                     expected = tier
-                    authorized = True
                     task.info_set('旅馆目标难度', expected)
                 last_tier_room = (raw, tier)
-            elif expected is not None:
-                # 固定难度（如「最低」）中途接手仍需在同一房号连续核实难度；登记后暂时漏读可沿用已复核的目标。
-                if raw and tier == expected and last_tier_room == raw:
-                    authorized = True
-                last_tier_room = raw if tier == expected else None
             else:
                 last_tier_room = None
             if run.observe(raw):
-                if expected is None:
-                    authorized = True
+                authorized = True
+                if not registered and not roster_registered and not midrun_logged:
+                    midrun_logged = True
+                    task.info_set('旅馆接手', f'房间内中途接手（{raw[0]}/{raw[1]}），直接打完本轮，不复核难度')
                 card_teleporting = card_left_todo = False
                 wagon_entering = wagon_left_prompt = False
                 entry_sent.clear()
@@ -733,6 +782,10 @@ def run_hotel(task, native, lease, journal):
                 turns = seeks = steps = door_misses = stale_turns = scans = 0
                 scan_pitch_stage = 0
                 scan_pitch_retries = 0
+                scan_repositions = 0
+                scan_reposition_stage = 0
+                reposition_last_key = None
+                same_dir_repositions = 0
                 door_pitches = 0
                 relocks = lock_misses = 0
                 search_anchor = None
@@ -755,7 +808,7 @@ def run_hotel(task, native, lease, journal):
             if ((run.door_walked or track.portal) and track.close_approach and raw == run.room
                     and door_misses >= 8 and not run.provisional):
                 return stop('近门连续丢失，未确认原门洞或换房，已松键停止扫视。')
-            if monotonic()-changed > (150 if turns or steps or scans or loading else 30):
+            if monotonic()-changed > (150 if turns or steps or scans or scan_repositions or loading else 30):
                 if shop_wait:
                     return stop('退出补给商店后未核实房号和选门提示，未重复按 Esc。')
                 if missing_mode:
@@ -963,9 +1016,26 @@ def run_hotel(task, native, lease, journal):
             elif move:
                 if (turns >= MAX_TURNS or steps >= MAX_STEPS or remaining_walk <= 0
                         or (label.startswith('寻找') and seeks >= 8)
-                        or (label == '扫视寻找门' and scans >= MAX_SCANS)):
+                        or (label == '扫视寻找门' and scans >= MAX_SCANS)
+                        or (target in ('reposition_a', 'reposition_d') and scan_repositions >= MAX_SCAN_REPOSITIONS)):
                     return stop('未确认换房进度，已停止移动。')
-                if target in ('pitch_up', 'pitch_down'):
+                if target in ('reposition_a', 'reposition_d'):
+                    key = target[-1]
+                    dur = 1.4 if (reposition_last_key != key or same_dir_repositions < 2) else 2.0
+                    _strafe_reposition(native, guard, frame, key, dur)
+                    scan_repositions += 1
+                    if reposition_last_key == key:
+                        same_dir_repositions += 1
+                    else:
+                        reposition_last_key = key
+                        same_dir_repositions = 1
+                    door_misses = 0
+                    task.info_set(
+                        '旅馆找门诊断',
+                        f'检测到奖励/困难门疑似遮挡出口，按 {key.upper()} 侧移 {dur:.1f}s 错开视角（{scan_repositions}/{MAX_SCAN_REPOSITIONS}）',
+                    )
+                    task.sleep(.16)
+                elif target in ('pitch_up', 'pitch_down'):
                     pitch_fn = getattr(native, 'hotel_pitch', None)
                     if callable(pitch_fn):
                         dy = -220 if target == 'pitch_up' else 220
@@ -1025,6 +1095,20 @@ def run_hotel(task, native, lease, journal):
                                 else:
                                     scan_pitch_retries += 1
                                 task.info_set('旅馆找门诊断', f'扫视仍未见门标，压低视角 dy=+540，{pitch_outcome}')
+                            if scans >= 8 and scan_reposition_stage == 0 and scan_repositions < MAX_SCAN_REPOSITIONS:
+                                _strafe_reposition(native, guard, frame, 'd', 1.5)
+                                scan_reposition_stage = 1
+                                scan_repositions += 1
+                                reposition_last_key = 'd'
+                                same_dir_repositions = 1
+                                task.info_set('旅馆找门诊断', f'扫视一周未见门标，按 D 侧移 1.5s 变换位置（{scan_repositions}/{MAX_SCAN_REPOSITIONS}）')
+                            elif scans >= 16 and scan_reposition_stage == 1 and scan_repositions < MAX_SCAN_REPOSITIONS:
+                                _strafe_reposition(native, guard, frame, 'a', 2.2)
+                                scan_reposition_stage = 2
+                                scan_repositions += 1
+                                reposition_last_key = 'a'
+                                same_dir_repositions = 1
+                                task.info_set('旅馆找门诊断', f'扫视两周仍未见门标，按 A 侧移 2.2s 变换位置（{scan_repositions}/{MAX_SCAN_REPOSITIONS}）')
                             task.sleep(.14)
                             scan_frame, _ = sample()
                             scan_raw, scan_tier = hotel_door.room_evidence(scan_frame, task)
@@ -1035,11 +1119,15 @@ def run_hotel(task, native, lease, journal):
                             probe_track = hotel_door.DoorTrack(compensate=use_step_turn)
                             probe_track.in_shop_room = in_shop_room
                             probe = hotel_door.door_action(scan_frame, task, verified_prompt=True, track=probe_track)
-                            if probe or any(probe_track.door_counts + probe_track.other_counts) or probe_track.block_search:
+                            if (probe or any(probe_track.door_counts + probe_track.other_counts)
+                                    or probe_track.block_search
+                                    or (getattr(probe_track, 'occluded_hint', None) in ('a', 'd')
+                                        and scan_repositions < MAX_SCAN_REPOSITIONS)):
                                 door_pitches = 0
                                 diagnose(
-                                    '扫视发现门标，停止扫视', scan_raw, tier=scan_tier,
-                                    detail=f'战斗门={probe_track.door_counts[0]}，补给门={probe_track.door_counts[1]}',
+                                    '扫视发现疑似遮挡出口，停止扫视准备侧移' if getattr(probe_track, 'occluded_hint', None) and not probe else '扫视发现门标，停止扫视',
+                                    scan_raw, tier=scan_tier,
+                                    detail=f'战斗门={probe_track.door_counts[0]}，补给门={probe_track.door_counts[1]}，遮挡提示={getattr(probe_track, "occluded_hint", None) or "无"}',
                                 )
                                 break
                     else:

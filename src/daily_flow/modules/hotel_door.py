@@ -10,6 +10,9 @@ TURN_CENTER_PX = 36
 _HARD = re.compile(r'辉煌岁月层级难度(III|II|IV|V)(?![IV])')
 _IV_NOISE = re.compile(r'辉煌岁月层级难度(?:IIV|I{1,2}V|IV\S*)')
 _EASY = '辉煌岁月层级难度I'
+_NEXT_ROOM_PROMPT = re.compile(r'选择一?扇门进入下一?房间')
+_REWARD_OPTIONAL_PROMPT = '消耗精力换取奖励'
+_OCCLUDING_LABELS = frozenset({'住宿激励', '战斗·困难', '战斗困难'})
 
 
 def parse_progress(words):
@@ -41,20 +44,10 @@ def single_tier_bar(frame):
                 and 249 <= 241+columns.mean() <= 255 and (bright[19:] < 5).all())
 
 
-def _iv_glyph(frame):
-    """核对房间难度行 `IV` 的字形：左侧单根高竖线 + 窄间隙 + 右侧较矮的 V 斜笔。"""
+def _matches_iv_mask(mask):
     import numpy as np
-    if frame is None or getattr(frame, 'shape', ())[:2] != (1080, 1920):
-        return False
-    band = frame[245:268, 232:266, :3]
-    g = band[:, :, 1].astype(np.int16)
-    bg = np.median(g)
-    rel = (
-        ((g - bg >= 20) & (band[:, :, 2].astype(np.int16) >= band[:, :, 0].astype(np.int16) + 8) & (g >= 55))
-        | ((band.min(axis=2) >= 170) & (g >= 188))
-    )
-    cols = rel.sum(axis=0)
-    tall = np.flatnonzero(cols[:12] >= 13)
+    cols = mask.sum(axis=0)
+    tall = np.flatnonzero(cols[:14] >= 13)
     if tall.size == 0:
         return False
     splits = np.where(np.diff(tall) > 1)[0] + 1
@@ -72,6 +65,43 @@ def _iv_glyph(frame):
         return False
     v_cols = cols[gap_end:gap_end + 16]
     return bool(v_cols.size >= 8 and int(v_cols.max()) <= 12 and int((v_cols >= 6).sum()) >= 6)
+
+
+def _iv_glyph(frame):
+    """核对房间难度行 `IV` 的字形：优先用暖金色通道抗白色背景图标遮挡，低饱和画面再退回对比度掩码。"""
+    import numpy as np
+    if frame is None or getattr(frame, 'shape', ())[:2] != (1080, 1920):
+        return False
+    band = frame[245:268, 232:266, :3]
+    b = band[:, :, 0].astype(np.int16)
+    g = band[:, :, 1].astype(np.int16)
+    r = band[:, :, 2].astype(np.int16)
+    gold = (r - b >= 18) & (g - b >= 10) & (r >= 120) & (g >= 110)
+    if _matches_iv_mask(gold):
+        return True
+    # 已在暖金色通道提取到完整字形（例如真实 V）时，不退回纯白掩码，避免左侧白标伪造 I 竖线。
+    if int(gold.sum()) >= 40:
+        return False
+    bg = np.median(g)
+    rel = (
+        ((g - bg >= 20) & (r >= b + 8) & (g >= 55))
+        | ((band.min(axis=2) >= 170) & (g >= 188))
+    )
+    return _matches_iv_mask(rel)
+
+
+def _read_gold_tier(frame, task):
+    import numpy as np
+    crop = frame[235:280, 26:410, :3]
+    b = crop[:, :, 0].astype(np.int16)
+    g = crop[:, :, 1].astype(np.int16)
+    r = crop[:, :, 2].astype(np.int16)
+    mask = (r - b >= 14) & (g - b >= 8) & (r >= 90) & (g >= 80)
+    if int(mask.sum()) < 80:
+        return ''
+    cleaned = np.zeros((280, 410, 3), dtype=frame.dtype)
+    cleaned[235:280, 26:410, :3] = np.where(mask[:, :, None], crop, 0)
+    return ''.join(_read(cleaned, task, 26, 235, 410, 280))
 
 
 def room_evidence(frame, task):
@@ -110,7 +140,12 @@ def room_evidence(frame, task):
             return 'IV'
         has_iv_noise = any(_IV_NOISE.search(t) for t in texts)
         if _iv_glyph(frame):
-            return 'IV' if has_iv_noise else None
+            if has_iv_noise:
+                return 'IV'
+            gold_text = _read_gold_tier(frame, task)
+            if ((m := _HARD.search(gold_text)) and m[1] == 'IV') or _IV_NOISE.search(gold_text):
+                return 'IV'
+            return None
         if has_iv_noise:
             return None
         return 'V'
@@ -150,18 +185,24 @@ def read_progress(frame, task):
 
 
 def room_prompt(frame, task, *, progress=None):
-    """Require the current frame's hotel counter and explicit next-room prompt."""
+    """Require the current frame's hotel counter and explicit next-room / cleared-room UI."""
     if frame is None or frame.shape[:2] != (1080, 1920):
         return False
-    prompt = '选择一扇门进入下一房间'
     words = _read(frame, task, 20, 280, 510, 335)
-    if ''.join(words) != prompt:
-        # 门名或浮动的 F 钩索会落进宽裁区。用任务栏本身独立复核，
-        # 不把钩索当门标，也不允许单凭钩索开始扫视。
-        if prompt not in ''.join(words) and not any(w in _DOOR_NAMES for w in words):
-            return False
-        if ''.join(_read(frame, task, 65, 284, 340, 332)) != prompt:
-            return False
+    joined = ''.join(words)
+    matched = bool(_NEXT_ROOM_PROMPT.fullmatch(joined))
+    if not matched:
+        # 门名或浮动的 F 钩索会落进宽裁区；仅当宽裁区出现提示片段或门名时才用窄裁区复核第一行，
+        # 避免单凭钩索误判通关。
+        if _NEXT_ROOM_PROMPT.search(joined) or any(w in _DOOR_NAMES for w in words):
+            tight = ''.join(_read(frame, task, 65, 284, 340, 332))
+            matched = bool(_NEXT_ROOM_PROMPT.fullmatch(tight))
+    if not matched:
+        # 第一行被亮色背景/图标遮挡时，结合第二行「(可选)消耗精力换取奖励」（仅通关选门后出现）交叉判定。
+        second = ''.join(_read(frame, task, 65, 316, 380, 364))
+        matched = _REWARD_OPTIONAL_PROMPT in second
+    if not matched:
+        return False
     progress = progress or read_progress(frame, task)
     return bool(progress and progress[0] < progress[1])
 
@@ -425,7 +466,7 @@ def left_curtain(frame):
     return None
 
 
-def _read_doors(frame, task, left, top, right, groups, *, near=False, seen=None, bottom=None, min_y=None):
+def _read_doors(frame, task, left, top, right, groups, *, near=False, seen=None, bottom=None, min_y=None, hints=None):
     crop_bottom = bottom if bottom is not None else (230 if near else 500)
     y_lo = min_y if min_y is not None else (65 if near else 145)
     boxes = task.ocr(frame=frame[:, :, :3], x=left/1920, y=top/1080,
@@ -436,6 +477,14 @@ def _read_doors(frame, task, left, top, right, groups, *, near=False, seen=None,
             continue
         name = ''.join(normalize('NFKC', name).split())
         if name not in _DOOR_NAMES:
+            if hints is not None and name in _OCCLUDING_LABELS:
+                values = tuple(getattr(word, key, None) for key in ('x','y','width','height'))
+                if any(not isinstance(value, (int,float)) or not isfinite(value) for value in values):
+                    continue
+                center = word.center()[0]
+                label_y = word.y
+                if max(MIN_LABEL_X, left + 45) <= center <= min(1780, right - 45) and y_lo <= label_y <= 545:
+                    hints.append((name, center, label_y))
             continue
         values = tuple(getattr(word, key, None) for key in ('x','y','width','height'))
         if any(not isinstance(value, (int,float)) or not isfinite(value) for value in values):
@@ -473,10 +522,11 @@ def door_action(frame, task, *, verified_prompt=False, track=None):
             return action
     groups = {kind: [] for kind in _DOOR_PRIORITY}
     seen = set()
+    hints = []
     picking = track is None or not track.kind or track.review_choice
 
     def read(left,top,right,**kw):
-        _read_doors(frame, task, left, top, right, groups, seen=seen, **kw)
+        _read_doors(frame, task, left, top, right, groups, seen=seen, hints=hints, **kw)
 
     def needs_more():
         if picking:
@@ -507,6 +557,7 @@ def door_action(frame, task, *, verified_prompt=False, track=None):
         seen = {p for p in seen if p[0] != '补给门' or (p[1],p[2]) in groups['补给门']}
     if track is not None:
         track.block_search = False
+        track.occluded_hint = None
         track.door_counts = len(groups['战斗门']) + len(groups['精英门']), len(groups['补给门'])
         track.other_counts = len(groups['首领门']), len(groups['事件门'])
         track.door_stage = '未识别到经图标核对的门'
@@ -604,7 +655,18 @@ def door_action(frame, task, *, verified_prompt=False, track=None):
     if choice is None:
         if (track is not None and track.compensate and not track.prompt_missing
                 and not track.block_search):
-            return track.resume_threshold(frame, task)
+            resumed = track.resume_threshold(frame, task)
+            if resumed is not None:
+                return resumed
+        if track is not None and not track.kind and not track.block_search and hints:
+            rewards = [x for n, x, _ in hints if n == '住宿激励']
+            hards = [x for n, x, _ in hints if n != '住宿激励']
+            if rewards and hards:
+                track.occluded_hint = 'd' if rewards[0] > hards[0] else 'a'
+            else:
+                hx = (rewards or hards)[0]
+                track.occluded_hint = 'd' if hx >= 960 else 'a'
+            track.door_stage = '疑似奖励/困难门遮挡普通门，待侧移错位'
         return None
     kind, x, y = choice
     if track is not None:
@@ -1053,6 +1115,7 @@ class DoorTrack:
     review_choice = False
     reason = ''
     block_search = False
+    occluded_hint = None
     door_counts = (0, 0)
     other_counts = (0, 0)
     door_stage = ""
@@ -1067,6 +1130,7 @@ class DoorTrack:
         self.portal = None
         self.portal_until = 0.
         self.crossing = False
+        self.occluded_hint = None
 
     def direction(self, *, walking=False):
         if not self.compensate:

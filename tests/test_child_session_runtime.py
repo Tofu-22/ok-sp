@@ -328,7 +328,14 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         client.calls.clear()
         with self.assertRaises(RuntimeError):
             driver.activity_keys(('s',), .12, guard)
+        with self.assertRaises(RuntimeError):
+            driver.activity_keys(('d',), 1.5, guard)
+        with self.assertRaises(RuntimeError):
+            driver.activity_keys(('d',), 3.0, guard, release_when=lambda: False)
         self.assertFalse(client.calls)
+        driver.activity_keys(('d',), 1.5, guard, release_when=lambda: True)
+        self.assertEqual([cmd for cmd, _ in client.calls if cmd.startswith('key_')], ['key_down', 'key_up'])
+        self.assertEqual([kw['key'] for cmd, kw in client.calls if cmd.startswith('key_')], ['d', 'd'])
 
     def test_same_pid_different_window_blocks_input_before_pointer_moves(self):
         adapter, client, _ = make_adapter()

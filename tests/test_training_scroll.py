@@ -105,7 +105,15 @@ class TrainingScrollTests(unittest.TestCase):
             self.native.activity_keys(('w',), 2.1, self.guard)
         with self.assertRaises(RuntimeError):
             self.native.activity_keys(('w',), 6.1, self.guard, release_when=lambda:False)
+        with self.assertRaises(RuntimeError):
+            self.native.activity_keys(('d',), 1.5, self.guard)
+        with self.assertRaises(RuntimeError):
+            self.native.activity_keys(('d',), 3.0, self.guard, release_when=lambda: False)
         keyboard.press.assert_not_called()
+        self.native.activity_keys(('d',), 1.5, self.guard, release_when=lambda: True)
+        keyboard.press.assert_called_once_with('d')
+        keyboard.release.assert_called_once_with('d')
+        keyboard.reset_mock()
         frame = np.zeros((1080,1920,3),np.uint8)
         track = Mock()
         action = ('靠近战斗门','w')

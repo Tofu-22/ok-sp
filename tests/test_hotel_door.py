@@ -1235,3 +1235,75 @@ class HotelDoorTest(unittest.TestCase):
             action = hotel_door.door_action(self.frame, self.task, verified_prompt=True, track=track_top)
         self.assertIsNotNone(action)
         self.assertEqual((track_top.kind, track_top.x, track_top.y), ('战斗门', 1009, 3))
+
+    def test_iv_glyph_gold_isolation_under_white_icon_and_negative_white_bar(self):
+        gold = (167, 229, 241)
+        white_icon = (254, 250, 254)
+        f = np.full((1080, 1920, 3), 25, dtype=np.uint8)
+        # 白色世界图标盖在 IV 背景上
+        f[245:268, 232:262] = white_icon
+        f[250:266, 238:241] = gold
+        for i in range(10):
+            top = 250 + (i // 2)
+            f[top:top + 8, 243 + i] = gold
+            f[top:top + 8, 256 - i] = gold
+        self.assertTrue(hotel_door._iv_glyph(f))
+        words = {
+            (30, 108, 395, 281): ('4/12', '进度', '650', '辉煌岁月层级难度'),
+            (28, 235, 410, 280): ('辉煌岁月层级难度V',),
+            (30, 240, 290, 275): ('辉煌岁月层级难度V',),
+            (26, 235, 410, 280): ('辉煌岁月层级难度IV',),
+        }
+        with patch.object(hotel_door, '_read', side_effect=lambda _f, _t, *r: words.get(r, ())):
+            self.assertEqual(hotel_door.room_evidence(f, self.task), ((4, 12), 'IV'))
+
+        # 对抗用例：真实金色 V + 左侧白色竖线，绝不可误判为 IV
+        f_v = np.full((1080, 1920, 3), 25, dtype=np.uint8)
+        f_v[248:266, 236:239] = white_icon
+        for i in range(10):
+            top = 250 + (i // 2)
+            f_v[top:top + 8, 243 + i] = gold
+            f_v[top:top + 8, 256 - i] = gold
+        self.assertFalse(hotel_door._iv_glyph(f_v))
+
+    def test_room_prompt_accepts_dropped_one_and_second_line_reward_prompt(self):
+        self.words[(30, 108, 395, 281)] = ('进度', '5/12', '850', '辉煌岁月层级难度IV')
+        self.words[(20, 280, 510, 335)] = ('选择扇门进入下一房间',)
+        self.assertTrue(hotel_door.room_prompt(self.frame, self.task, progress=(5, 12)))
+        self.assertFalse(hotel_door.room_prompt(self.frame, self.task, progress=(12, 12)))
+
+        # 第一行完全被遮挡，但第二行有通关可选奖励提示
+        self.words[(20, 280, 510, 335)] = ('F钩索',)
+        self.words[(65, 316, 380, 364)] = ('(可选)消耗精力换取奖励',)
+        self.assertTrue(hotel_door.room_prompt(self.frame, self.task, progress=(5, 12)))
+        self.assertFalse(hotel_door.room_prompt(self.frame, self.task, progress=(12, 12)))
+
+        # 补给房第二行仅有「恢复生命值」而无选门第一行时仍不得误判
+        self.words[(65, 316, 380, 364)] = ('恢复生命值',)
+        self.assertFalse(hotel_door.room_prompt(self.frame, self.task, progress=(5, 12)))
+
+    def test_door_action_sets_occluded_hint_for_reward_and_hard_door(self):
+        self.tracking_hud()
+        # 奖励在右、困难门在左 -> 建议向 'd' 侧移错开
+        self.task.ocr.side_effect = lambda frame, **kw: (
+            [
+                SimpleNamespace(name='战斗·困难', x=1067 - 320, y=307 - 140, width=64, height=18),
+                SimpleNamespace(name='住宿激励', x=1350 - 320, y=332 - 140, width=87, height=32),
+            ]
+            if frame.shape[:2] == (360, 1560) else []
+        )
+        track = hotel_door.DoorTrack(compensate=True)
+        self.assertIsNone(hotel_door.door_action(self.frame, self.task, verified_prompt=True, track=track))
+        self.assertEqual(track.occluded_hint, 'd')
+
+        # 奖励在左、困难门在右 -> 建议向 'a' 侧移错开
+        self.task.ocr.side_effect = lambda frame, **kw: (
+            [
+                SimpleNamespace(name='住宿激励', x=980 - 320, y=332 - 140, width=87, height=32),
+                SimpleNamespace(name='战斗·困难', x=1310 - 320, y=307 - 140, width=64, height=18),
+            ]
+            if frame.shape[:2] == (360, 1560) else []
+        )
+        track2 = hotel_door.DoorTrack(compensate=True)
+        self.assertIsNone(hotel_door.door_action(self.frame, self.task, verified_prompt=True, track=track2))
+        self.assertEqual(track2.occluded_hint, 'a')
