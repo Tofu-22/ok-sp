@@ -71,12 +71,32 @@ def observe_reward_marker(frame, hit, edge_hit=None, evidence=None, *, near_hint
         return points[1] if all(points) and all(
             max(abs(a-b) for a,b in zip(points[0], point)) <= 6 for point in points[1:]) else None
 
+    def low_contrast_edge(box, arrow_side):
+        # 明亮/黄色背景会让三个图标模板同时掉到 0.55~0.65。
+        # 仅在三个形态模板落在同一 6px 区域且紧邻方向箭头命中时，才返回有界边缘转向。
+        points = (edge_hit('training_reward_side', *box, .62),
+                  edge_hit('training_mark', *box, .53),
+                  edge_hit('training_mark_close', *box, .56))
+        if not all(points) or any(
+                max(abs(a-b) for a,b in zip(points[0], point)) > 6 for point in points[1:]):
+            return None
+        x, y = points[1]
+        if arrow_side == 'right':
+            abox = (x+18, y-24, x+48, y+15)
+        else:
+            abox = (x-48, y-24, x-18, y+15)
+        arrow = (edge_hit('training_reward_arrow', *abox, .58)
+                 or edge_hit('training_reward_right', *abox, .58))
+        return points[1] if arrow else None
+
     left = observed('edge_left_strong', gray_world and edge(left_box))
     right = observed('edge_right_strong', gray_world and edge(right_box))
     if weak_edge_world:
         left = left or observed('edge_left_weak', weak_edge(left_box))
         right = right or observed('edge_right_weak', weak_edge(right_box))
-    side = observed('side_candidate', hit('training_reward_side', 1510,305,1700,495,.72))
+        left = left or observed('edge_left_low', low_contrast_edge(left_box, 'left'))
+        right = right or observed('edge_right_low', low_contrast_edge(right_box, 'right'))
+    side = observed('side_candidate', hit('training_reward_side', 1510,305,1700,560,.72))
 
     def inner():
         point = observed('in_frame_mark', hit('training_mark', 360,140,1560,435,.80))
@@ -103,7 +123,7 @@ def observe_reward_marker(frame, hit, edge_hit=None, evidence=None, *, near_hint
             return Scene('reward_right_edge', reward_edge=side)
         # 低对比背景仅放行高置信奖励图标旁的右箭头。沿用逐帧复核，
         # 只确认屏边右转，不据此前进、交互或领取。
-        if (hit('training_reward_side', 1510,305,1700,495,.88) == side
+        if (hit('training_reward_side', 1510,305,1700,560,.88) == side
                 and _right_chevron(white)
                 and hit('training_reward_right', *box, .63)):
             return Scene('reward_right_edge', reward_edge=side)

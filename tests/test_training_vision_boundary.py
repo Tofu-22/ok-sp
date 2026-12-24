@@ -65,3 +65,58 @@ assert runner not in sys.modules
         ):
             with patch.object(training_targets, '_read', return_value=bad):
                 self.assertEqual(training_targets.recognize(None, task, hit, training_targets.EXERCISE), Scene())
+
+    def test_low_contrast_reward_edge_requires_three_shapes_and_arrow(self):
+        import numpy as np
+        from src.daily_flow.modules.training_reward_vision import observe_reward_marker
+        from src.daily_flow.modules.training_vision import Scene
+
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+
+        def make_edge_hit(scores):
+            def edge_hit(name, x, y, r, b, th=.9):
+                val = scores.get(name)
+                if val is None:
+                    return None
+                score, pt = val
+                if score >= th and x <= pt[0] < r and y <= pt[1] < b:
+                    return pt
+                return None
+            return edge_hit
+
+        base = {
+            'hud_h': (0.78, (335, 54)),
+            'hud_alt': (0.82, (1835, 105)),
+            'training_reward_side': (0.64, (1661, 514)),
+            'training_mark_close': (0.59, (1660, 514)),
+            'training_mark': (0.55, (1662, 514)),
+            'training_reward_arrow': (0.60, (1692, 511)),
+        }
+        ev = {}
+        self.assertEqual(
+            observe_reward_marker(frame, lambda *a, **k: None, make_edge_hit(base), ev),
+            Scene('reward_right_edge', reward_edge=(1662, 514)),
+        )
+        self.assertEqual(ev.get('edge_right_low'), (1662, 514))
+
+        # 缺少箭头 -> 拒绝
+        no_arrow = dict(base)
+        del no_arrow['training_reward_arrow']
+        self.assertEqual(
+            observe_reward_marker(frame, lambda *a, **k: None, make_edge_hit(no_arrow)),
+            Scene(),
+        )
+
+        # 任一形态模板错位超过 6px -> 拒绝
+        shifted = dict(base, training_mark=(0.55, (1670, 514)))
+        self.assertEqual(
+            observe_reward_marker(frame, lambda *a, **k: None, make_edge_hit(shifted)),
+            Scene(),
+        )
+
+        # 任一形态模板低于阈值 -> 拒绝
+        too_low = dict(base, training_mark_close=(0.52, (1660, 514)))
+        self.assertEqual(
+            observe_reward_marker(frame, lambda *a, **k: None, make_edge_hit(too_low)),
+            Scene(),
+        )
