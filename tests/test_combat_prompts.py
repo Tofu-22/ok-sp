@@ -104,6 +104,30 @@ class CenterPromptLogicTests(unittest.TestCase):
         self.assertTrue(self.read('parry', {(combat.PARRY_MARKS[1], 1.0): (960, 720)}))
         self.assertFalse(self.read('dodge', {(combat.PARRY_MARKS[1], 1.0): (960, 720)}))
 
+    def test_scaled_parry_accepts_4k_threshold_while_unscaled_stays_strict(self):
+        icon, word = combat.PARRY_PARTS
+        calls = []
+
+        def scored_hit(name, x, y, r, b, threshold=.90, scale=1.0):
+            calls.append((name, threshold, scale))
+            if (name, scale) == (icon, .95) and threshold <= .884:
+                return (960, 705)
+            if (name, scale) == (word, .95) and threshold <= .741:
+                return (959, 735)
+            return None
+
+        scored_hit.scaled = True
+        self.assertTrue(combat.center_parry(scored_hit))
+        self.assertIn((icon, .82, .95), calls)
+        self.assertIn((word, .58, .95), calls)
+
+        unscaled_calls = []
+        self.assertFalse(self.read('parry', {(icon, 1.0): KEY}, scaled=False, calls=unscaled_calls))
+        self.assertEqual(unscaled_calls[:2], [
+            (icon, (947, 689, 973, 721), .90, 1.0),
+            (word, (940, 723, 981, 751), .75, 1.0),
+        ])
+
 
 @unittest.skipIf(combat is None, '需要 NumPy 和 OpenCV')
 class PlayerPromptTests(unittest.TestCase):

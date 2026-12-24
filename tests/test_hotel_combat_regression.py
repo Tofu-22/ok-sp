@@ -238,3 +238,17 @@ class HotelCombatTests(unittest.TestCase):
                 with (patch.object(hotel, 'monotonic', return_value=10.),
                       patch.object(hotel, '_read', return_value=(title,))):
                     self.assertIs(objective(frame), expected)
+
+    def test_hotel_skips_slow_dodge_ocr_when_packaged_dodge_parts_exist(self):
+        features = self.task.executor.feature_set
+        packaged = {'sp_auto_' + part for part in combat.DODGE_PARTS}
+        features.feature_exists.side_effect = lambda key: key != 'sp_auto_combat_dodge_prompt' and (
+            key in packaged or not key.endswith('_prompt'))
+        self.task.config.update({combat.HOTEL_DODGE: True, combat.OPTIONAL['parry']: True})
+        self.image[:] = 15
+        self.image[694:716, 940:980:3] = 220
+        self.image[727:745, 944:976:3] = 220
+        result = self.play([(0, 'combat'), (.05, 'combat'), (.1, 'win')])
+        self.assertIn('胜利横幅', result)
+        self.task.ocr.assert_not_called()
+        self.assertEqual([e[1:] for e in self.events], [('down', 'left'), ('up', 'left')])

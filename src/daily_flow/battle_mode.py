@@ -47,7 +47,9 @@ def classify(hit):
     if hit('menu_anchor',250,255,475,355,.80) and hit('menu_label',490,568,632,644,.82):
         gear = s('gear', 1519, 281, 1600, 359)
         return ('menu', gear) if gear else None
-    if (s('simple_hud', 1730,483,1906,536,threshold=.70)
+    if ((s('simple_hud', 1730,483,1906,536,threshold=.70)
+             or (s('simple_hud', 1730,483,1906,536,threshold=.58)
+                 and hit('combat_lock_hint',1770,515,1920,580,.70)))
             and hit('combat_e_key',1740,870,1855,928,.71)
             and hit('combat_shift',1740,601,1920,667,.67)):
         return 'in_combat', None

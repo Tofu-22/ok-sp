@@ -70,10 +70,14 @@ def _center_prompt(hit, parts, key_box, text_box, key_threshold, text_threshold)
 
 def center_parry(hit):
     # 仅匹配固定的鼠标右键图标和下方文字，避开两者之间的角色衣服或火光。
-    # 战斗循环（frame_hit）：字样在火光和淡入中常只有 0.55～0.75，非提示画面录像最高约 0.34，
-    # 故字样门槛取 0.60，图标仍须 0.90。旅馆选门等原尺寸调用方保持修改前的区域和 0.75 门槛。
-    text = ((940, 720, 981, 751), .60) if _scaled(hit) else ((940, 723, 981, 751), .75)
-    if _center_prompt(hit, PARRY_PARTS, (947, 689, 973, 721), text[0], .90, text[1]):
+    # 战斗循环（frame_hit）：4K 缩放下图标在强光/淡入时常为 0.85～0.91、字样为 0.58～0.77，
+    # 非提示画面录像图标约 <=0.46、字样约 <=0.34，故战斗循环取 (0.82, 0.58)。
+    # 旅馆选门等原尺寸调用方保持修改前的区域和 (0.90, 0.75) 门槛。
+    if _scaled(hit):
+        key_th, text_box, text_th = .82, (940, 720, 981, 751), .58
+    else:
+        key_th, text_box, text_th = .90, (940, 723, 981, 751), .75
+    if _center_prompt(hit, PARRY_PARTS, (947, 689, 973, 721), text_box, key_th, text_th):
         return True
     # 保留旧包中已确认的、同时包含图标和文字的亮底和暗底模板。
     return any(hit(name, 920, 668, 1001, 770, threshold=threshold)
@@ -115,7 +119,7 @@ def center_dodge(hit):
     # 中央「Shift」键帽与下方「闪避」。常驻说明「闪避 [Shift]」在右侧 HUD、字样在键帽左侧，
     # 靠中央搜索区和「字样在下方」排除。居中出现「键帽在上、闪避在下」的其他界面（如教程）会被误认，未验证。
     # 非提示画面录像中键帽最高约 0.47、字样约 0.49。只在战斗循环（frame_hit）中启用，旅馆选门不参与。
-    return _scaled(hit) and _center_prompt(hit, DODGE_PARTS, (922, 686, 998, 724), (936, 721, 985, 750), .80, .60)
+    return _scaled(hit) and _center_prompt(hit, DODGE_PARTS, (922, 686, 998, 724), (936, 721, 985, 750), .76, .60)
 
 
 def frame_hit(frame, features):
@@ -133,7 +137,7 @@ def frame_hit(frame, features):
 
 def _timed_objective(hit):
     # 同一行的字在浅色天空前会加深描边。两种底色均须同时看到计时器。
-    return (hit('combat_objective', 54, 235, 275, 308, threshold=.67)
+    return (hit('combat_objective', 54, 235, 275, 308, threshold=.60)
             or hit('combat_objective_light', 54, 235, 275, 308, threshold=.78))
 
 
@@ -158,8 +162,9 @@ def training_visible(frame, hit, task=None):
 
 class Player:
     def __init__(self, prompts=None, *, extra_objective=None, timed_only=False, read_dodge=False,
-                 any_combat=False):
+                 any_combat=False, use_dodge_ocr=None):
         self.read_dodge = read_dodge and timed_only
+        self.use_dodge_ocr = self.read_dodge if use_dodge_ocr is None else bool(use_dodge_ocr) and self.read_dodge
         self.extra_objective = extra_objective
         self.timed_only = timed_only
         self.any_combat = bool(any_combat) and not timed_only
@@ -227,13 +232,13 @@ class Player:
 
         # 同步平移的两种 HUD 布局。右侧说明只能证明所处场景。
         lock_hint = right('lock_hint', (1780, 528, 1859, 571), .70)
-        guard_hint = right('guard_hint', (1780, 568, 1859, 616), .73)
+        guard_hint = right('guard_hint', (1780, 568, 1859, 616), .68)
         config = getattr(task, 'config', {})
         center = config.get(OPTIONAL['parry']) is True and center_parry(hit)
         # 四个入口先用同一套随包识别，两种提示都核对，同时命中按矛盾处理。
         read_dodge = self.read_dodge if self.timed_only else config.get(OPTIONAL['dodge']) is True
         center_shift = read_dodge and center_dodge(hit)
-        if self.timed_only and read_dodge and not (center or center_shift or 'dodge' in self.prompts):
+        if self.timed_only and self.use_dodge_ocr and not (center or center_shift or 'dodge' in self.prompts):
             # 旅馆补充：随包模板未命中且没有本地预警模板时，再用较慢的文字识别。
             center_shift = hotel_center_dodge(frame, task)
         if free_combat:
@@ -571,7 +576,7 @@ def _controller(native, guard, on_attempt=None):
         bg_controller.cursor_covered = lambda: False
         return bg_controller
     if hasattr(native, '_wait_keys_clear'):
-        native._wait_keys_clear(guard)
+        native._wait_keys_clear(guard, interval=.01)
     else:
         native.clickable()
     if getattr(native, 'is_child_session', False):
@@ -925,16 +930,19 @@ def run_combat(task, native, lease, journal=None, *, training=False, extra_objec
                         features.feature_exists('sp_auto_combat_'+k) for k in SINGLE_MARKS):
                     raise RuntimeError('单目标战斗模板不完整')
                 regions_config = task.config
+                use_dodge_ocr = False
                 if hotel:
                     regions_config = dict(task.config)
                     read_dodge = task.config.get(HOTEL_DODGE, task.config.get(OPTIONAL['dodge'])) is True
                     template = read_dodge and features.feature_exists('sp_auto_combat_dodge_prompt')
+                    has_dodge_parts = all(features.feature_exists('sp_auto_'+k) for k in DODGE_PARTS)
+                    use_dodge_ocr = read_dodge and not has_dodge_parts
                     regions_config[OPTIONAL['dodge']] = template
                     if read_dodge:
                         task.info_set('闪避提示', '本地预警模板或中央提示' if template else '随包模板，文字识别补充')
                 prompts_config = prompt_regions(features, regions_config)
                 player = Player(prompts_config, extra_objective=extra_objective, timed_only=hotel,
-                                read_dodge=read_dodge, any_combat=any_combat)
+                                read_dodge=read_dodge, any_combat=any_combat, use_dodge_ocr=use_dodge_ocr)
 
             hit = frame_hit(frame, features)
 

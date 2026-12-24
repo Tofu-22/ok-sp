@@ -49,3 +49,21 @@ class BattleModeTest(unittest.TestCase):
         with patch('src.daily_flow.battle_mode.monotonic',side_effect=lambda:now[0]), self.assertRaises(RuntimeError):
             switch_mode(lambda:next(screens,None),send,lambda t:now.__setitem__(0,now[0]+t))
         send.assert_called_once_with('pick_simple',(1630,708))
+
+    def test_in_combat_4k_fallback_requires_lock_hint_when_simple_hud_is_low(self):
+        has_lock = [False]
+
+        def hit(name, x, y, r, b, threshold=.9):
+            if name == 'settings_simple_hud':
+                return (1789, 508) if threshold <= .64 else None
+            if name == 'combat_e_key':
+                return (1768, 897)
+            if name == 'combat_shift':
+                return (1811, 635)
+            if name == 'combat_lock_hint':
+                return (1819, 550) if has_lock[0] else None
+            return None
+
+        self.assertIsNone(classify(hit))
+        has_lock[0] = True
+        self.assertEqual(classify(hit), ('in_combat', None))
