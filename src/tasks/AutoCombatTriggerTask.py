@@ -74,6 +74,8 @@ class AutoCombatTriggerTask(TriggerTask):
         self._last_manual = 0.0
         self._last_status = ''
         self._hotkey_grace_until = 0.0
+        self._in_combat = False
+        self._last_reconnect_try = 0.0
         self._player = None
         self._player_key = None
         self.default_config.update({
@@ -105,6 +107,37 @@ class AutoCombatTriggerTask(TriggerTask):
 
     def migrate_config(self, raw, config):
         return task_settings.rename(raw, config, combat.RENAMED)
+
+    def _ensure_executor_running(self):
+        executor = getattr(self, 'executor', None)
+        if executor is None:
+            return
+        exit_event = getattr(executor, 'exit_event', None)
+        if exit_event is not None and exit_event.is_set():
+            return
+        if (getattr(executor, 'paused', False) or getattr(executor, 'thread', None) is None) and callable(
+                getattr(executor, 'start', None)):
+            try:
+                executor.start()
+            except Exception:
+                pass
+
+    def on_create(self):
+        parent_on_create = getattr(super(), 'on_create', None)
+        if callable(parent_on_create):
+            parent_on_create()
+        if getattr(self, 'enabled', False):
+            self._ensure_executor_running()
+
+    def enable(self):
+        self._hotkey_grace_until = monotonic() + 0.65
+        parent_enable = getattr(super(), 'enable', None)
+        if callable(parent_enable):
+            parent_enable()
+        else:
+            self.enabled = True
+        self._ensure_executor_running()
+        self._set_status('待机监听中（按 F10 关闭）')
 
     def _set_status(self, text):
         if text != self._last_status:
@@ -159,6 +192,14 @@ class AutoCombatTriggerTask(TriggerTask):
             raw = getattr(executor, 'frame', None)
             frame = _normalize_frame(raw)
             if frame is None:
+                now_ts = monotonic()
+                if now_ts - getattr(self, '_last_reconnect_try', 0.0) >= 2.0:
+                    self._last_reconnect_try = now_ts
+                    try:
+                        from src.windows import _schedule_auto_connect
+                        _schedule_auto_connect()
+                    except Exception:
+                        pass
                 self._set_status('待机监听中（等待游戏画面 · 按 F10 关闭）')
                 return False
 
@@ -200,6 +241,7 @@ class AutoCombatTriggerTask(TriggerTask):
 
             native = None
             INTERRUPTIONS.clear()
+            self._in_combat = True
             try:
                 native = executor.interaction.foreground_input(
                     allow_pending=True,
@@ -237,6 +279,7 @@ class AutoCombatTriggerTask(TriggerTask):
                 self._set_status('待机监听中（上轮中断已恢复）')
                 return False
             finally:
+                self._in_combat = False
                 self._cleanup_native(native)
                 lease.release()
         except (TaskDisabledException, FinishedException):

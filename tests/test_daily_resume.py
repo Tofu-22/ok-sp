@@ -307,6 +307,22 @@ class ResultViewTests(OrchestratorCase):
         self.assertEqual(rows[RESULT_PREFIX + '邮件'], '待核验（结果不明）：领取结果不明，未重试')
         self.assertEqual(rows[RESULT_PREFIX + '城中漫游'], '未开始：前序步骤停止，未执行。')
 
+    def test_pending_summary_handles_paths_with_spaces(self):
+        from src.daily_flow.report import pending_summary
+        cases = (
+            (
+                r'存在未核验的日常操作记录，禁止新的自动输入；请先人工核对（操作=mail:mail_all；时间=2026-12-24T19:33:47+08:00；待核文件=D:\Game\ok-ap develope\ok-sp\configs\daily-pending.json（非日志，清空日志无效））。',
+                '存在未核验的操作记录，请人工核对：操作 mail:mail_all · 时间 2026-12-24T19:33:47+08:00 · 记录文件 daily-pending.json',
+            ),
+            (
+                r'存在未核验的日常操作记录，禁止新的自动输入；请先人工核对（记录文件 C:\Program Files\ok-sp\configs\daily-pending.json 无法读取或已损坏）。',
+                '存在未核验的操作记录，请人工核对：记录文件 daily-pending.json · 记录无法读取，原样保留',
+            ),
+        )
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(pending_summary(raw), expected)
+
 
 class ReviewFindingTests(OrchestratorCase):
     """PR #19 自动审查指出的情况。"""

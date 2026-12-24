@@ -616,16 +616,31 @@ def _controller(native, guard, on_attempt=None):
                             raise CursorCovered('鼠标所在位置被其他窗口遮挡')
                     break
                 if attempt < 3 and hasattr(native, 'move'):
-                    cx, cy = native.size[0] // 2, native.size[1] // 2
-                    center = win32gui.ClientToScreen(native.target, (cx, cy))
+                    w, h = native.size
+                    candidates = (
+                        (w // 2, h // 2),
+                        (w // 3, h // 2),
+                        ((w * 2) // 3, h // 2),
+                        (w // 2, h // 3),
+                        (w // 2, (h * 2) // 3),
+                    )
                     get_abs = getattr(getattr(native, 'capture', None), 'get_abs_cords', None)
-                    if get_abs is not None and tuple(get_abs(cx, cy)) != center:
-                        raise CursorCovered('鼠标回中点被遮挡或坐标待确认')
-                    if win32gui.WindowFromPoint(center) != native.target and allow_reclaim:
-                        reclaim(force_top=True)
-                    if win32gui.WindowFromPoint(center) == native.target:
+                    chosen = None
+                    for pass_idx in range(2 if allow_reclaim else 1):
+                        for cx, cy in candidates:
+                            center = win32gui.ClientToScreen(native.target, (cx, cy))
+                            if get_abs is not None and tuple(get_abs(cx, cy)) != center:
+                                continue
+                            if win32gui.WindowFromPoint(center) == native.target:
+                                chosen = (cx, cy)
+                                break
+                        if chosen is not None:
+                            break
+                        if pass_idx == 0 and allow_reclaim:
+                            reclaim(force_top=True)
+                    if chosen is not None:
                         native.point = None
-                        native.move(cx, cy)
+                        native.move(*chosen)
                         time.sleep(.05)
                         guard()
                         continue

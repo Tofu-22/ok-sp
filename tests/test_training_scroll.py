@@ -583,3 +583,19 @@ class TrainingScrollTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, '遮挡'):
                 self.native.hotel_pitch(-150, self.guard)
             mouse_event.assert_not_called()
+
+    def test_hotel_turn_step_and_pitch_fall_back_around_partial_overlay(self):
+        # 仅遮挡中心 (960, 540)，其余安全内点 (640, 540) 可见 -> 自动换点完成转向与俯仰。
+        self.mouse.position = (250 + 960, 125 + 540)
+        covered_screen = (250 + 960, 125 + 540)
+        def partial_owner(pt):
+            return 99 if (abs(pt[0] - covered_screen[0]) <= 80 and abs(pt[1] - covered_screen[1]) <= 80) else 42
+        with (patch.object(live.win32gui, 'ScreenToClient', side_effect=lambda _, p: (p[0] - 250, p[1] - 125)),
+              patch.object(live.win32gui, 'WindowFromPoint', side_effect=partial_owner),
+              patch.object(live.win32api, 'mouse_event') as mouse_event):
+            self.assertEqual(self.native.hotel_turn_step(40, self.guard), 'turned')
+            self.assertEqual(mouse_event.call_count, 1)
+            mouse_event.reset_mock()
+            self.mouse.position = (250 + 960, 125 + 540)
+            self.assertEqual(self.native.hotel_pitch(-60, self.guard), 'pitched')
+            self.assertEqual(mouse_event.call_count, 1)

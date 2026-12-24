@@ -36,7 +36,7 @@ DEFENCE = {'right': 'P', 'shift': 'D'}
 
 # 各文件唯一一处 run_combat 调用的完整写法。参数有增减或改写都要先核对本文件的对照是否仍成立。
 COMMON = ['native', 'lease', 'journal']
-CALLS = {'src/tasks/CombatTask.py': (['self', *COMMON], {'any_combat': 'self.config.get(ANY_COMBAT, True) is True'}),
+CALLS = {'src/tasks/CombatTask.py': (['self', *COMMON], {'any_combat': 'self.config.get(ANY_COMBAT, False) is True'}),
          'src/daily_flow/modules/training_run.py': (['task', *COMMON], {'training': 'True'}),
          'src/daily_flow/modules/hotel.py': (['task', *COMMON], {
              'extra_objective': 'boss', 'allow_manual_skills': 'False', 'hotel': 'True'})}

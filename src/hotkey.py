@@ -32,7 +32,7 @@ def _update_task_ui(task, enabled):
     try:
         from ok.core.events import communicate
         if hasattr(communicate, 'task'):
-            communicate.task.emit(task if enabled else None)
+            communicate.task.emit(task)
     except Exception:
         pass
 
@@ -46,25 +46,51 @@ def handle_f10_toggle(executor=None, *, now=None):
             return 'debounced'
         _last_toggle = ts
 
+    start_controller = None
     if executor is None:
         try:
             from ok import og
             executor = getattr(og, 'executor', None)
+            start_controller = getattr(getattr(og, 'app', None), 'start_controller', None)
         except Exception:
             executor = None
+    else:
+        start_controller = getattr(executor, 'start_controller', None)
     if executor is None:
         return 'noop'
 
     current = getattr(executor, 'current_task', None)
     trigger = _find_trigger_task(executor)
+    queued = [t for t in (getattr(executor, 'onetime_task_queue', ()) or ())
+              if t is not trigger and getattr(t, 'enabled', False)]
+    starting = bool(getattr(start_controller, 'starting', False))
 
-    # 若有手动一次性任务正在运行，优先停止它，不顺手把常驻战斗打开。
-    if current is not None and current is not trigger:
-        try:
-            current.disable()
-        except Exception:
-            pass
-        _emit_notice(f'已按 F10 停止「{getattr(current, "name", "当前任务")}」；再按 F10 可开关常驻自动战斗。')
+    # 若有手动一次性任务正在运行、排队或等待游戏启动，优先停止它，不顺手开关常驻战斗。
+    if (current is not None and current is not trigger) or queued or starting:
+        if trigger is not None:
+            # 防止手动任务在几毫秒内退出后，同一次物理 F10 按压被常驻战斗 run() 误判为关闭。
+            trigger._hotkey_grace_until = time.monotonic() + ENABLE_GRACE_SECONDS
+        name = getattr(current, 'name', None) if (current is not None and current is not trigger) else None
+        if current is not None and current is not trigger:
+            try:
+                current.disable()
+            except Exception:
+                pass
+        for queued_task in queued:
+            if name is None:
+                name = getattr(queued_task, 'name', None)
+            try:
+                queued_task.disable()
+            except Exception:
+                pass
+        if starting and callable(getattr(start_controller, 'cancel_start', None)):
+            try:
+                start_controller.cancel_start()
+            except Exception:
+                pass
+            if name is None:
+                name = '启动等待'
+        _emit_notice(f'已按 F10 停止「{name or "当前任务"}」；再按 F10 可开关常驻自动战斗。')
         return 'stopped_onetime'
 
     if trigger is None:

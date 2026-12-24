@@ -217,8 +217,13 @@ def _task_running():
         return True
     if executor is None:
         return False
-    return (getattr(executor, 'current_task', None) is not None
-            or getattr(executor, 'current_job', None) is not None)
+    current = getattr(executor, 'current_task', None)
+    if current is not None:
+        is_trigger = (type(current).__name__ == 'AutoCombatTriggerTask'
+                      or current in (getattr(executor, 'trigger_tasks', None) or ()))
+        if not is_trigger or getattr(current, '_in_combat', False):
+            return True
+    return getattr(executor, 'current_job', None) is not None
 
 
 def _clear_stale_selected(dm):
@@ -242,7 +247,8 @@ def _maybe_auto_connect():
     hwnd_window = getattr(dm, 'hwnd_window', None)
     if (hwnd_window is None or not getattr(hwnd_window, 'exists', False)
             or not getattr(hwnd_window, 'hwnd', 0)):
-        return
+        if _visible_game() is None:
+            return
     if _capture_ready(getattr(dm, 'capture_method', None), hwnd_window):
         return
     if _task_running():

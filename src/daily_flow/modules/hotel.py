@@ -293,6 +293,7 @@ def run_hotel(task, native, lease, journal):
     previous = last_entry = last_problem = None
     turns = seeks = steps = misses = door_misses = scans = 0
     scan_pitch_stage = 0
+    scan_pitch_retries = 0
     door_pitches = 0
     block_retries = 0
     card_teleporting = card_left_todo = False
@@ -427,8 +428,11 @@ def run_hotel(task, native, lease, journal):
                 or run.room[0]>=run.room[1] or raw not in (None,run.room)
                 or '电话开启随机事件' not in run.sent or hotel_special.EVENT_CONTINUE[0] in run.sent):
             return None
-        confirmed = max((last_sent[k] for k in ('确认纪念品','确认礼宾卡','确认催化剂')
-                         if k in run.sent and k in last_sent),default=None)
+        confirm_keys = [k for k in ('确认纪念品','确认礼宾卡','确认催化剂')
+                        if k in run.sent and k in last_sent]
+        dialogue_keys = [k for k in run.sent
+                         if k.startswith('电话对白·') and k in last_sent]
+        confirmed = max((last_sent[k] for k in (confirm_keys or dialogue_keys)), default=None)
         if confirmed is None or not 1.2 <= monotonic()-confirmed <= 12:
             return None
         return hotel_special.event_continue(frame,task,hud_visible=raw is not None)
@@ -728,6 +732,7 @@ def run_hotel(task, native, lease, journal):
                     task.info_set('旅馆补给', '跳过商人，不按 F，直接寻找下一扇门')
                 turns = seeks = steps = door_misses = stale_turns = scans = 0
                 scan_pitch_stage = 0
+                scan_pitch_retries = 0
                 door_pitches = 0
                 relocks = lock_misses = 0
                 search_anchor = None
@@ -750,7 +755,7 @@ def run_hotel(task, native, lease, journal):
             if ((run.door_walked or track.portal) and track.close_approach and raw == run.room
                     and door_misses >= 8 and not run.provisional):
                 return stop('近门连续丢失，未确认原门洞或换房，已松键停止扫视。')
-            if monotonic()-changed > (75 if turns or steps or scans or loading else 30):
+            if monotonic()-changed > (150 if turns or steps or scans or loading else 30):
                 if shop_wait:
                     return stop('退出补给商店后未核实房号和选门提示，未重复按 Esc。')
                 if missing_mode:
@@ -832,13 +837,16 @@ def run_hotel(task, native, lease, journal):
             # 只重试明确仍停在原页的无消费操作。确认、登记、返回不可重复派发；传送与入场加载期间严禁重复点击或连按 F。
             retryable = (label in ('打开主菜单', '打开待办事项', '切换希尔伯特旅馆页签',
                                    '选择辉煌岁月层级', '开启旅馆战斗', '靠近随机事件',
-                                   '对准事件电话', '横移靠近电话', '清空编队')
+                                   '对准事件电话', '横移靠近电话', '清空编队',
+                                   '电话对白·显示套餐选项')
+                         or label.startswith('电话对白·继续·')
                          or (label == '点击希尔伯特旅馆卡片' and not card_left_todo)
                          or (label == '进入希尔伯特旅馆' and not wagon_left_prompt)
                          or label.startswith(('选择难度', '上阵', '选中')))
             retry_cooldown = (
                 6.0 if label == '点击希尔伯特旅馆卡片' else
                 4.0 if label == '进入希尔伯特旅馆' else
+                1.5 if label.startswith('电话对白·') else
                 2.0
             )
             if repeated and not next_group and (not retryable or retries.get(label, 0) >= 3
@@ -999,13 +1007,23 @@ def run_hotel(task, native, lease, journal):
                             )
                             if outcome != 'turned':
                                 break
-                            if scans == 8 and scan_pitch_stage == 0 and callable(pitch_fn := getattr(native, 'hotel_pitch', None)):
-                                scan_pitch_stage = 1
+                            if (scans >= 8 and scan_pitch_stage == 0 and scan_pitch_retries < 2
+                                    and callable(pitch_fn := getattr(native, 'hotel_pitch', None))):
                                 pitch_outcome = pitch_fn(-300, guard)
+                                if pitch_outcome == 'pitched':
+                                    scan_pitch_stage = 1
+                                    scan_pitch_retries = 0
+                                else:
+                                    scan_pitch_retries += 1
                                 task.info_set('旅馆找门诊断', f'扫视未见门标，抬高视角 dy=-300，{pitch_outcome}')
-                            elif scans == 16 and scan_pitch_stage == 1 and callable(pitch_fn := getattr(native, 'hotel_pitch', None)):
-                                scan_pitch_stage = 2
+                            elif (scans >= 16 and scan_pitch_stage == 1 and scan_pitch_retries < 2
+                                  and callable(pitch_fn := getattr(native, 'hotel_pitch', None))):
                                 pitch_outcome = pitch_fn(540, guard)
+                                if pitch_outcome == 'pitched':
+                                    scan_pitch_stage = 2
+                                    scan_pitch_retries = 0
+                                else:
+                                    scan_pitch_retries += 1
                                 task.info_set('旅馆找门诊断', f'扫视仍未见门标，压低视角 dy=+540，{pitch_outcome}')
                             task.sleep(.14)
                             scan_frame, _ = sample()
@@ -1014,11 +1032,14 @@ def run_hotel(task, native, lease, journal):
                                     or stop_reason(scan_frame, scan_raw, scan_tier)
                                     or not hotel_door.room_prompt(scan_frame, task, progress=scan_raw)):
                                 break
-                            probe = hotel_door.door_action(scan_frame, task, verified_prompt=True, track=track)
-                            if probe or any(track.door_counts + track.other_counts) or track.block_search:
+                            probe_track = hotel_door.DoorTrack(compensate=use_step_turn)
+                            probe_track.in_shop_room = in_shop_room
+                            probe = hotel_door.door_action(scan_frame, task, verified_prompt=True, track=probe_track)
+                            if probe or any(probe_track.door_counts + probe_track.other_counts) or probe_track.block_search:
+                                door_pitches = 0
                                 diagnose(
                                     '扫视发现门标，停止扫视', scan_raw, tier=scan_tier,
-                                    detail=f'战斗门={track.door_counts[0]}，补给门={track.door_counts[1]}',
+                                    detail=f'战斗门={probe_track.door_counts[0]}，补给门={probe_track.door_counts[1]}',
                                 )
                                 break
                     else:

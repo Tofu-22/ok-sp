@@ -45,6 +45,14 @@ class Preview(QObject):
                 window.setWindowTitle(f'{title} · F10 开关常驻战斗 / 急停')
         except Exception:
             pass
+        try:
+            executor = getattr(og, 'executor', None)
+            if (executor is not None and getattr(executor, 'paused', False)
+                    and any(getattr(t, 'enabled', False)
+                            for t in (getattr(executor, 'trigger_tasks', ()) or ()))):
+                executor.start()
+        except Exception:
+            pass
         self.pending_watch = PendingWatch(window)  # #68：有待核验记录时提示并给出只读入口
         # #143：主界面左侧常驻入口，关闭提示或重启后仍能找到。旧框架没有 add_page 时只保留其他入口。
         if callable(getattr(window, 'add_page', None)):

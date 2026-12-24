@@ -90,4 +90,4 @@ class CombatTask(BaseTask):
             except Exception as error:
                 self.info_set('操作模式', f'未自动切换简化模式，继续战斗：{error}')
         return run_combat(self, native, lease, journal,
-                          any_combat=self.config.get(ANY_COMBAT, True) is True)
+                          any_combat=self.config.get(ANY_COMBAT, False) is True)

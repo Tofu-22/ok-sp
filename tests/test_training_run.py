@@ -955,3 +955,75 @@ class TrainingRunTest(unittest.TestCase):
             self.assertEqual(run_case('swallowed'), 2)
         with self.subTest(mode='loading'):
             self.assertEqual(run_case('loading'), 1)
+
+    def test_execute_recovers_from_transient_window_blocked_and_stops_on_f10_or_limit(self):
+        from src.daily_flow.window_retry import INTERRUPTIONS, WindowTemporarilyBlocked
+
+        # 1) 战斗与领奖接近期间的瞬时失焦/遮挡可恢复完成领奖
+        INTERRUPTIONS.clear()
+        self.task.config.update({tr.ALLOW: True, tr.RATE: tr.SINGLE})
+        state = [tr.Scene('enter', (1675, 987), 180, 4)]
+        fight_calls = [0]
+        turn_calls = [0]
+        native = Mock(_no_steal_focus=False)
+
+        def click(name, point, guard):
+            guard()
+            if name == 'training_enter':
+                state[0] = tr.Scene('battle')
+            elif name == 'training_confirm':
+                state[0] = tr.Scene('result', (708, 988), double_badge=False)
+            elif name == 'training_result':
+                state[0] = tr.Scene('open_prompt')
+
+        def keys(buttons, seconds, guard):
+            guard()
+            state[0] = tr.Scene('single', (1132, 762), 180, alternate=(1314, 611))
+
+        def turn(direction, guard, **kw):
+            guard()
+            turn_calls[0] += 1
+            if turn_calls[0] == 1:
+                raise WindowTemporarilyBlocked('短暂失焦')
+            state[0] = tr.Scene('reward_prompt')
+            return 'turned'
+
+        def fight(*args, training):
+            fight_calls[0] += 1
+            if fight_calls[0] == 1:
+                raise WindowTemporarilyBlocked('战斗短暂失焦')
+            state[0] = tr.Scene('reward_right_edge', reward_edge=(1620, 400))
+            return 'done'
+
+        native.click_client.side_effect = click
+        native.activity_keys.side_effect = keys
+        native.training_turn.side_effect = turn
+        receipt = tr.TrainingReceipt()
+        with patch.object(tr.combat, 'run_combat', side_effect=fight):
+            result = tr.execute(self.task, native, Mock(), self.journal, lambda reward=False: state[0],
+                                lambda: None, target=tr.EXERCISE, receipt=receipt, direct_only=False)
+        self.assertTrue(receipt.verified, result)
+        self.assertEqual(fight_calls[0], 2)
+        self.assertEqual(turn_calls[0], 2)
+        native._reclaim_foreground.assert_called()
+
+        # 2) 连续 6 次 WindowTemporarilyBlocked 超限仍抛出
+        self.setUp()
+        self.task.config.update({tr.ALLOW: True, tr.RATE: tr.SINGLE})
+        INTERRUPTIONS.clear()
+        with self.assertRaises(WindowTemporarilyBlocked):
+            tr.execute(self.task, Mock(_no_steal_focus=True), Mock(), self.journal,
+                       Mock(side_effect=WindowTemporarilyBlocked('持续遮挡')),
+                       lambda: None, target=tr.EXERCISE, direct_only=False)
+
+        # 3) F10 hard_stop 时立即抛出不重试
+        self.setUp()
+        self.task.config.update({tr.ALLOW: True, tr.RATE: tr.SINGLE})
+        INTERRUPTIONS.hard_stop = 'F10'
+        try:
+            with self.assertRaises(WindowTemporarilyBlocked):
+                tr.execute(self.task, Mock(_no_steal_focus=False), Mock(), self.journal,
+                           Mock(side_effect=WindowTemporarilyBlocked('已按 F10')),
+                           lambda: None, target=tr.EXERCISE, direct_only=False)
+        finally:
+            INTERRUPTIONS.clear()

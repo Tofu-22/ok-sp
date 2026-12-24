@@ -1194,3 +1194,154 @@ class HotelFlowTests(unittest.TestCase):
         self.assertIn('非免费', msg)
         with self.assertRaises(WindowTemporarilyBlocked):
             run_case(6)
+
+    def test_generic_phone_dialogue_retries_and_dismisses_non_card_event_overlay(self):
+        special = hotel.hotel_special
+        now = [0.0]
+        def fake_dialogue(frame, *args):
+            if frame[0] == 'line':
+                return '电话对白·继续·神秘来电响起', (960, 1004)
+            return None
+        def fake_overlay(frame, *args, **kw):
+            return special.EVENT_CONTINUE if frame[0] == 'overlay' else None
+        frames = (
+            [scene('phone', (4, 12), 'I')] * 6 +
+            [scene('line')] * 22 +
+            [scene('overlay')] * 8 +
+            [scene('paid')] * 2
+        )
+        it = iter(frames)
+        win = SimpleNamespace(hwnd=1)
+        actions = []
+        task = SimpleNamespace(
+            config={},
+            executor=SimpleNamespace(feature_set=object(), method=SimpleNamespace(hwnd_window=win)),
+            next_frame=lambda: next(it, scene('paid')),
+            sleep=lambda n: now.__setitem__(0, now[0] + n),
+            check_exit_policy=lambda: None,
+            info_set=Mock(),
+        )
+        native = SimpleNamespace(
+            target=1, size=(1920, 1080), hwnd_window=win, check=lambda: None,
+            send_reward_esc=lambda g: None, hotel_scroll=lambda g, n, v: 0,
+            click_client=lambda l, p, g: (g() or actions.append(l)),
+            activity_keys=lambda k, s, g, release_when=None: (g() or actions.append(k[0])),
+            hotel_turn=lambda d, g: 'turned',
+            hotel_turn_step=lambda step, g: 'turned',
+        )
+        with (patch.object(hotel, 'FrameGate', return_value=SimpleNamespace(accept=lambda f, *a, **kw: f)),
+              patch.object(hotel, 'monotonic', side_effect=lambda: now[0]),
+              patch.object(hotel, 'check_key_runtime'),
+              patch.object(hotel.battle_mode, 'available', return_value=True),
+              patch.object(hotel.battle_mode, 'ensure_simple'),
+              patch.object(hotel.battle_mode, 'classify', return_value=('in_combat', None)),
+              patch.object(hotel.hotel_entry, 'entry_action', return_value=None),
+              patch.object(hotel.hotel_entry, 'room_start', return_value=False),
+              patch.object(hotel.hotel_cards, 'cards_action', return_value=None),
+              patch.object(hotel.hotel_door, 'room_evidence', side_effect=lambda f, *a: f[1:]),
+              patch.object(hotel.hotel_door, 'room_prompt', return_value=False),
+              patch.object(hotel.hotel_door, 'door_action', return_value=None),
+              patch.object(special, 'event_target', side_effect=lambda f, t: ('电话开启随机事件', 'f') if f[0] == 'phone' else None),
+              patch.object(special, 'phone_dialogue', side_effect=fake_dialogue),
+              patch.object(special, 'event_continue', side_effect=fake_overlay),
+              patch.object(special, 'stop_reason', side_effect=lambda f, *a: '非免费，停止' if f[0] == 'paid' else None),
+              patch.object(hotel.combat, 'Player', return_value=SimpleNamespace(step=lambda f, *a: {'page': 'unknown'}))):
+            hotel.run_hotel(task, native, SimpleNamespace(assert_valid=lambda: None), SimpleNamespace(assert_clear=lambda: None))
+        # 同句对白可重试推进，且无选卡事件后仍能关闭增益遮罩。
+        self.assertGreaterEqual(actions.count('hotel_电话对白·继续·神秘来电响起'), 2)
+        self.assertIn('hotel_关闭事件增益展示', actions)
+
+    def test_scan_uses_non_mutating_probe_and_retries_pitch_on_edge_retry(self):
+        frames = [scene('seen', (1, 8), 'I')] * 6 + [scene('flash', (1, 8), 'I')] + [scene('paid')] * 2
+        index = [0]
+        now = [0.0]
+        seen_tracks = []
+        pitch_results = iter(['edge_retry', 'pitched'])
+        pitch_calls = []
+        scans = [0]
+
+        def next_frame():
+            f = frames[min(index[0], len(frames) - 1)]
+            index[0] += 1
+            return f
+
+        def door_action(frame, *args, track=None, **kwargs):
+            seen_tracks.append(track)
+            if frame[0] == 'flash' and track is not None:
+                track.kind, track.x, track.y = '补给门', 1200, 260
+                track.door_counts = (0, 1)
+                return ('靠近补给门', 'w')
+            return None
+
+        task = SimpleNamespace(
+            config={},
+            executor=SimpleNamespace(feature_set=object(), method=SimpleNamespace(hwnd_window=SimpleNamespace(hwnd=1))),
+            next_frame=next_frame,
+            sleep=lambda n: now.__setitem__(0, now[0] + n),
+            check_exit_policy=lambda: None,
+            info_set=lambda *a: None,
+        )
+        def do_step(step, check):
+            scans[0] += 1
+            return 'turned'
+        def do_pitch(dy, check):
+            pitch_calls.append(dy)
+            return next(pitch_results, 'pitched')
+        native = SimpleNamespace(
+            target=1, size=(1920, 1080), hwnd_window=task.executor.method.hwnd_window,
+            check=lambda: None, send_reward_esc=lambda g: None, hotel_scroll=lambda g, n, v: 0,
+            click_client=lambda l, p, g: None, activity_keys=lambda *a, **kw: None,
+            hotel_turn=lambda d, g: 'turned', hotel_turn_step=do_step, hotel_pitch=do_pitch,
+        )
+        with (patch.object(hotel, 'FrameGate', return_value=SimpleNamespace(accept=lambda f, *a, **kw: f)),
+              patch.object(hotel, 'monotonic', side_effect=lambda: now[0]),
+              patch.object(hotel, 'check_key_runtime'),
+              patch.object(hotel.battle_mode, 'available', return_value=True),
+              patch.object(hotel.battle_mode, 'ensure_simple'),
+              patch.object(hotel.battle_mode, 'classify', return_value=('in_combat', None)),
+              patch.object(hotel.hotel_entry, 'entry_action', return_value=None),
+              patch.object(hotel.hotel_entry, 'room_start', return_value=False),
+              patch.object(hotel.hotel_cards, 'cards_action', return_value=None),
+              patch.object(hotel.hotel_door, 'room_evidence', side_effect=lambda f, *a: f[1:]),
+              patch.object(hotel.hotel_door, 'room_prompt', side_effect=lambda f, *a, **kw: f[0] in ('seen', 'flash')),
+              patch.object(hotel.hotel_door, 'door_action', side_effect=door_action),
+              patch.object(hotel.hotel_special, 'stop_reason', side_effect=lambda f, *a: '非免费，停止' if f[0] == 'paid' else None),
+              patch.object(hotel.combat, 'Player', return_value=SimpleNamespace(step=lambda f, *a: {'page': 'unknown'}))):
+            hotel.run_hotel(task, native, SimpleNamespace(assert_valid=lambda: None), SimpleNamespace(assert_clear=lambda: None))
+        # 扫视期间的 'flash' 必须使用独立 probe_track，不得污染外层原始 track。
+        self.assertGreaterEqual(len({id(t) for t in seen_tracks}), 2)
+        self.assertIsNone(seen_tracks[0].kind)
+
+        # 'edge_retry' 应在下一次扫视时补做俯仰调整。
+        frames2 = [scene('seen', (1, 8), 'I')] * 60 + [scene('paid')] * 2
+        index2 = [0]
+        pitch_calls.clear()
+        pitch_results = iter(['edge_retry', 'pitched', 'pitched'])
+        def next_frame2():
+            f = frames2[min(index2[0], len(frames2) - 1)]
+            index2[0] += 1
+            return f
+        task2 = SimpleNamespace(
+            config={},
+            executor=SimpleNamespace(feature_set=object(), method=SimpleNamespace(hwnd_window=task.executor.method.hwnd_window)),
+            next_frame=next_frame2,
+            sleep=lambda n: now.__setitem__(0, now[0] + n),
+            check_exit_policy=lambda: None,
+            info_set=lambda *a: None,
+        )
+        with (patch.object(hotel, 'FrameGate', return_value=SimpleNamespace(accept=lambda f, *a, **kw: f)),
+              patch.object(hotel, 'monotonic', side_effect=lambda: now[0]),
+              patch.object(hotel, 'check_key_runtime'),
+              patch.object(hotel.battle_mode, 'available', return_value=True),
+              patch.object(hotel.battle_mode, 'ensure_simple'),
+              patch.object(hotel.battle_mode, 'classify', return_value=('in_combat', None)),
+              patch.object(hotel.hotel_entry, 'entry_action', return_value=None),
+              patch.object(hotel.hotel_entry, 'room_start', return_value=False),
+              patch.object(hotel.hotel_cards, 'cards_action', return_value=None),
+              patch.object(hotel.hotel_door, 'room_evidence', side_effect=lambda f, *a: f[1:]),
+              patch.object(hotel.hotel_door, 'room_prompt', side_effect=lambda f, *a, **kw: f[0] == 'seen'),
+              patch.object(hotel.hotel_door, 'door_action', return_value=None),
+              patch.object(hotel.hotel_special, 'stop_reason', side_effect=lambda f, *a: '非免费，停止' if f[0] == 'paid' else None),
+              patch.object(hotel.combat, 'Player', return_value=SimpleNamespace(step=lambda f, *a: {'page': 'unknown'}))):
+            hotel.run_hotel(task2, native, SimpleNamespace(assert_valid=lambda: None), SimpleNamespace(assert_clear=lambda: None))
+        self.assertEqual(pitch_calls, [-300, -300, 540])

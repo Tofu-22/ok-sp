@@ -258,6 +258,90 @@ class AutoCombatTriggerTaskTests(unittest.TestCase):
             onetime.disable.assert_called_once()
             self.assertFalse(trigger.enabled)
 
+            # Stopping a running one-time task while trigger is enabled sets grace window
+            trigger.enabled = True
+            trigger._hotkey_grace_until = 0.0
+            executor.current_task = onetime
+            onetime.disable.reset_mock()
+            self.assertEqual(hotkey.handle_f10_toggle(executor, now=13.0), 'stopped_onetime')
+            onetime.disable.assert_called_once()
+            self.assertTrue(trigger.enabled)
+            self.assertGreater(trigger._hotkey_grace_until, 0.0)
+
+            # Stopping while game launcher is waiting cancels start without toggling trigger
+            executor.current_task = None
+            executor.start_controller = SimpleNamespace(starting=True, cancel_start=Mock())
+            self.assertEqual(hotkey.handle_f10_toggle(executor, now=14.0), 'stopped_onetime')
+            executor.start_controller.cancel_start.assert_called_once()
+            self.assertTrue(trigger.enabled)
+
+            # Stopping while a one-time task is queued disables it without toggling trigger
+            executor.start_controller.starting = False
+            queued = SimpleNamespace(name='咖啡工坊', enabled=True, disable=Mock())
+            executor.onetime_task_queue = [queued]
+            self.assertEqual(hotkey.handle_f10_toggle(executor, now=15.0), 'stopped_onetime')
+            queued.disable.assert_called_once()
+            self.assertTrue(trigger.enabled)
+
+    def test_enable_and_on_create_wake_paused_executor(self):
+        self.task.executor.paused = True
+        self.task.executor.thread = None
+        self.task.executor.exit_event = SimpleNamespace(is_set=lambda: False)
+        self.task.executor.start = Mock()
+        self.task.enabled = False
+        self.task.enable()
+        self.assertTrue(self.task.enabled)
+        self.task.executor.start.assert_called_once()
+
+        self.task.executor.start.reset_mock()
+        self.task.on_create()
+        self.task.executor.start.assert_called_once()
+
+    def test_frame_none_schedules_auto_connect_and_in_combat_flag_tracks_fight(self):
+        import src.windows as win_mod
+        self.task.executor.frame = None
+        self.task._last_reconnect_try = 0.0
+        with patch.object(self.module, '_f10_pressed', return_value=False), \
+             patch.object(win_mod, '_schedule_auto_connect') as sched:
+            self.assertFalse(self.task.run())
+        sched.assert_called_once()
+        self.assertFalse(self.task._in_combat)
+
+        self.task.executor.frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        player = SimpleNamespace(step=Mock(return_value={'page': 'combat'}))
+        lease = Mock()
+        native = SimpleNamespace(on_destroy=Mock())
+        self.task.executor.interaction.foreground_input.return_value = native
+        seen_in_combat = []
+
+        def fake_fight(*args, **kwargs):
+            seen_in_combat.append(self.task._in_combat)
+            return 'done'
+
+        with patch.object(self.module, '_f10_pressed', return_value=False), \
+             patch.object(self.task, '_get_player', return_value=player), \
+             patch.object(self.task, '_is_game_foreground', return_value=False), \
+             patch.object(self.module, 'acquire_window_lease', return_value=lease), \
+             patch.object(self.module, 'run_combat', side_effect=fake_fight):
+            self.assertTrue(self.task.run())
+        self.assertEqual(seen_in_combat, [True])
+        self.assertFalse(self.task._in_combat)
+
+    def test_post_device_release_reactivates_and_bg_click_skips_occluded_setcursor(self):
+        driver, ident, win, fake_post = ResilientLiveInputTests()._make_driver(background=True, allow_pending=True)
+        dev, code = driver._key_controller('left')
+        dev.press(code)
+        dev.release(code)
+        self.assertEqual(fake_post.try_activate.call_count, 2)
+        with patch.object(live.Window, 'identify', return_value=ident), \
+             patch.object(live.win32api, 'GetAsyncKeyState', return_value=0), \
+             patch.object(live.win32gui, 'ClientToScreen', return_value=(100, 100)), \
+             patch.object(live.win32gui, 'WindowFromPoint', return_value=999), \
+             patch.object(live.win32api, 'SetCursorPos') as set_cursor:
+            driver.click(100, 100)
+        set_cursor.assert_not_called()
+        fake_post.click.assert_called_once()
+
 
 class ResilientLiveInputTests(unittest.TestCase):
     def _make_driver(self, *, background=False, allow_pending=False, no_steal_focus=False):

@@ -212,3 +212,18 @@ class ReconnectTests(unittest.TestCase):
             windows._maybe_auto_connect()
             dm.refresh.assert_called_once_with()
             self.assertEqual(dm.config['selected_hwnd'], 0)
+
+    def test_task_running_ignores_standby_auto_combat_trigger(self):
+        class _Trigger:
+            _in_combat = False
+        _Trigger.__name__ = 'AutoCombatTriggerTask'
+        idle_trigger = _Trigger()
+        executor = SimpleNamespace(current_task=idle_trigger, current_job=None, trigger_tasks=[idle_trigger])
+        app = SimpleNamespace(start_controller=SimpleNamespace(starting=False))
+        with patch.object(og, 'executor', executor), patch.object(og, 'app', app):
+            self.assertFalse(windows._task_running())
+            idle_trigger._in_combat = True
+            self.assertTrue(windows._task_running())
+            idle_trigger._in_combat = False
+            executor.current_task = SimpleNamespace(name='一键日常')
+            self.assertTrue(windows._task_running())

@@ -17,6 +17,7 @@ from src.daily_flow.modules.training_reward_search import (
     REREAD_SECONDS, SECONDS_CAP, STILL_CAP, TURN_CAP, SearchBudget, conflicting, steady)
 from src.daily_flow.ocr import read_region_words
 from src.daily_flow.template_match import Feature, unique_hit
+from src.daily_flow.window_retry import INTERRUPTIONS, WindowTemporarilyBlocked
 
 
 ALLOW = '允许消耗精力领奖'
@@ -580,6 +581,21 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
     search_pages = {'reward_world', 'reward_search_world'}
     search = SearchBudget()  # 本场战后补找共用；下一场重新调用 execute 时重算
     near = NearBudget()  # 本场近点对齐共用；重入近点不重置，下一场重算
+    block_retries = [0]
+
+    def recover_blocked(exc):
+        if (INTERRUPTIONS.hard_stop is not None
+                or (hasattr(journal, 'has_pending') and journal.has_pending())
+                or block_retries[0] >= 5):
+            raise exc
+        paused_at = monotonic()
+        block_retries[0] += 1
+        task.info_set('历练遮挡恢复', f'{block_retries[0]}/5，等待窗口恢复：{exc}')
+        if (not getattr(native, '_no_steal_focus', False)
+                and callable(reclaim := getattr(native, '_reclaim_foreground', None))):
+            reclaim(force_top=True)
+        task.sleep(1.2)
+        return max(0.0, monotonic() - paused_at)
 
     def wait(accepted, timeout=10, *, allow_final_step=False, search_fallback=False, search_edge=None, allow_unread_search=False,
              defer_world=0.0, return_last_on_timeout=False, reason='未确认历练下一步，停止操作'):
@@ -589,8 +605,17 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         last = None
         stable_world = False
         while monotonic() < until:
-            guard()
-            view = sample(reward)
+            try:
+                guard()
+                view = sample(reward)
+            except WindowTemporarilyBlocked as exc:
+                waited = recover_blocked(exc)
+                until += waited
+                world_after += waited
+                last = None
+                stable_world = False
+                continue
+            block_retries[0] = 0
             if view.page == 'result' and 'result' in accepted:
                 # 成功过场中角标可能稍晚出现。缺少角标本身不能证明单倍到账。
                 if limit == 30 and view.double_badge:
@@ -691,52 +716,60 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         last = view
         try:
             while not search.exhausted() and monotonic() < until:
-                check_budget()
-                journal.assert_clear()
-                fresh = sample(reward)
-                last = fresh
-                search.saw(fresh.page)
-                if monotonic() >= until:
-                    break
-                if fresh.page in candidates and _same_view(previous, fresh):
-                    search.reason = f'连续两帧确认 {fresh.page}，交给接近流程'
-                    task.info_set('历练导航', f"累计补找 {search.turns} 次后确认新指引：{fresh.page}")
-                    return fresh
-                if fresh.page not in candidates | fallback | {'unknown'}:
-                    search.reason = f'离开战后画面：{fresh.page}'
-                    task.info_set('历练补找', search.summary(fresh.page))
-                    raise RuntimeError(f'补找期间离开战后画面：{fresh.page}，未继续转动')
-                # 未知画面不发输入，等待重新确认；两种已识别大世界属于同一状态，
-                # 不因边缘提示闪现就在补找前中断。
-                if fresh.page not in fallback or previous.page not in fallback:
-                    if conflicting(previous, fresh):
-                        search.reason = '相邻两帧奖励方向相反，原地补读'
-                    elif fresh.page in candidates:
-                        search.reason = f'{fresh.page} 仅一帧，等待复现'
-                    elif fresh.page == 'unknown':
-                        search.reason = '画面未读清，原地补读'
-                    if fresh.page == 'unknown' and not rereading:
-                        task.info_set('历练导航', '转动后暂未读清，原地补读，不退出搜寻')
-                        rereading = True
-                    previous = fresh
-                    task.sleep(.08)
+                try:
+                    check_budget()
+                    journal.assert_clear()
+                    fresh = sample(reward)
+                    last = fresh
+                    search.saw(fresh.page)
+                    if monotonic() >= until:
+                        break
+                    if fresh.page in candidates and _same_view(previous, fresh):
+                        search.reason = f'连续两帧确认 {fresh.page}，交给接近流程'
+                        task.info_set('历练导航', f"累计补找 {search.turns} 次后确认新指引：{fresh.page}")
+                        return fresh
+                    if fresh.page not in candidates | fallback | {'unknown'}:
+                        search.reason = f'离开战后画面：{fresh.page}'
+                        task.info_set('历练补找', search.summary(fresh.page))
+                        raise RuntimeError(f'补找期间离开战后画面：{fresh.page}，未继续转动')
+                    # 未知画面不发输入，等待重新确认；两种已识别大世界属于同一状态，
+                    # 不因边缘提示闪现就在补找前中断。
+                    if fresh.page not in fallback or previous.page not in fallback:
+                        if conflicting(previous, fresh):
+                            search.reason = '相邻两帧奖励方向相反，原地补读'
+                        elif fresh.page in candidates:
+                            search.reason = f'{fresh.page} 仅一帧，等待复现'
+                        elif fresh.page == 'unknown':
+                            search.reason = '画面未读清，原地补读'
+                        if fresh.page == 'unknown' and not rereading:
+                            task.info_set('历练导航', '转动后暂未读清，原地补读，不退出搜寻')
+                            rereading = True
+                        previous = fresh
+                        task.sleep(.08)
+                        continue
+                    if rereading:
+                        task.info_set('历练导航', '已重新确认战后画面，沿原方向继续搜寻')
+                        rereading = False
+                    search.before_turn(fresh, divisor)
+                    if search.exhausted():
+                        break
+                    search.reason = f'{fresh.page}，沿 {sweep_direction} 原地补找'
+                    outcome = (native.training_turn(sweep_direction, check_budget, divisor=divisor)
+                               if divisor > 1 else native.training_turn(sweep_direction, check_budget))
+                    block_retries[0] = 0
+                    search.after_turn(outcome)
+                    if initial and outcome == 'turned':
+                        task.info_set('历练导航', f"未见奖励标记，原地向右搜索 {search.turns}/{TURN_CAP}")
+                    if turn_probe is not None:
+                        turn_probe(f"第 {search.rounds} 轮补找 · 累计 {search.turns}/{TURN_CAP} {sweep_direction} {outcome}")
+                    previous = Scene()
+                    task.sleep(.16 if outcome == 'turned' else .06)
+                except WindowTemporarilyBlocked as exc:
+                    waited = recover_blocked(exc)
+                    start += waited
+                    until += waited
+                    previous = Scene()
                     continue
-                if rereading:
-                    task.info_set('历练导航', '已重新确认战后画面，沿原方向继续搜寻')
-                    rereading = False
-                search.before_turn(fresh, divisor)
-                if search.exhausted():
-                    break
-                search.reason = f'{fresh.page}，沿 {sweep_direction} 原地补找'
-                outcome = (native.training_turn(sweep_direction, check_budget, divisor=divisor)
-                           if divisor > 1 else native.training_turn(sweep_direction, check_budget))
-                search.after_turn(outcome)
-                if initial and outcome == 'turned':
-                    task.info_set('历练导航', f"未见奖励标记，原地向右搜索 {search.turns}/{TURN_CAP}")
-                if turn_probe is not None:
-                    turn_probe(f"第 {search.rounds} 轮补找 · 累计 {search.turns}/{TURN_CAP} {sweep_direction} {outcome}")
-                previous = Scene()
-                task.sleep(.16 if outcome == 'turned' else .06)
         finally:
             search.spent += monotonic() - start
         raise search_limit(last)
@@ -799,9 +832,19 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         exit_reason = '达到阶段时限'
         try:
             while near.spent + monotonic() - start < NEAR_SECONDS:
-                check_budget()
-                journal.assert_clear()
-                fresh = sample(True)
+                try:
+                    check_budget()
+                    journal.assert_clear()
+                    fresh = sample(True)
+                except WindowTemporarilyBlocked as exc:
+                    waited = recover_blocked(exc)
+                    start += waited
+                    next_step += waited
+                    if lost_since is not None:
+                        lost_since += waited
+                    previous = Scene()
+                    continue
+                block_retries[0] = 0
                 last = fresh
                 if fresh.reward_marker is None:
                     lateral_shift = False  # 中间丢标：重现的标记须回到原位附近
@@ -905,37 +948,48 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                 if monotonic() >= next_step:
                     pending = (action, marker, distance)
                     lateral_shift = action != 'w'
-                    if action == 'turn':
-                        side = 'right' if marker[0] > 960 else 'left'
-                        divisor = near.aim_divisor
-                        lateral_dir = -1 if side == 'right' else 1
-                        search.before_turn(fresh, divisor)
-                        outcome = native.training_turn(side+'_small', check_budget, divisor=divisor)
-                        search.after_turn(outcome, aimed=True)
-                        if outcome == 'turned':
-                            near.aims += 1
-                            task.info_set('历练导航', f'{near.stage}：小幅对准转向 {near.aims}/{NEAR_AIM_CAP}'
-                                                      f'（1/{divisor}）')
+                    try:
+                        if action == 'turn':
+                            side = 'right' if marker[0] > 960 else 'left'
+                            divisor = near.aim_divisor
+                            lateral_dir = -1 if side == 'right' else 1
+                            search.before_turn(fresh, divisor)
+                            outcome = native.training_turn(side+'_small', check_budget, divisor=divisor)
+                            search.after_turn(outcome, aimed=True)
+                            if outcome == 'turned':
+                                near.aims += 1
+                                task.info_set('历练导航', f'{near.stage}：小幅对准转向 {near.aims}/{NEAR_AIM_CAP}'
+                                                          f'（1/{divisor}）')
+                            else:
+                                pending, lateral_shift, lateral_dir = None, False, 0  # 只移动了鼠标，画面比较基准不变
+                            if search.exhausted():
+                                exit_reason = f'补找预算已用尽：{search.exhausted()}'
+                                break
+                            next_step = monotonic()+.24
+                        elif action == 'w':
+                            lateral_dir = 0
+                            native.activity_keys(('w',), .12, check_budget)
+                            near.advances += 1
+                            next_step = monotonic()+.24
+                            if near.advances == 1 or near.advances % 5 == 0:
+                                task.info_set('历练导航', f'{near.stage}：对齐后向前 {near.advances}/36；距离 {distance} 米')
                         else:
-                            pending, lateral_shift, lateral_dir = None, False, 0  # 只移动了鼠标，画面比较基准不变
-                        if search.exhausted():
-                            exit_reason = f'补找预算已用尽：{search.exhausted()}'
-                            break
-                        next_step = monotonic()+.24
-                    elif action == 'w':
-                        lateral_dir = 0
-                        native.activity_keys(('w',), .12, check_budget)
-                        near.advances += 1
-                        next_step = monotonic()+.24
-                        if near.advances == 1 or near.advances % 5 == 0:
-                            task.info_set('历练导航', f'{near.stage}：对齐后向前 {near.advances}/36；距离 {distance} 米')
-                    else:
-                        lateral_dir = -1 if direction == 'd' else 1
-                        native.activity_keys((direction,), .12, check_budget)  # 驱动只接受 0.12 秒单键 A/D
-                        near.steps[direction] += 1
-                        task.info_set('历练导航', f'{near.stage}：{"右" if direction == "d" else "左"}移 '
-                                                  f'{near.steps[direction]}/5；等待 F 领取')
-                        next_step = monotonic()+2
+                            lateral_dir = -1 if direction == 'd' else 1
+                            native.activity_keys((direction,), .12, check_budget)  # 驱动只接受 0.12 秒单键 A/D
+                            near.steps[direction] += 1
+                            task.info_set('历练导航', f'{near.stage}：{"右" if direction == "d" else "左"}移 '
+                                                      f'{near.steps[direction]}/5；等待 F 领取')
+                            next_step = monotonic()+2
+                    except WindowTemporarilyBlocked as exc:
+                        waited = recover_blocked(exc)
+                        start += waited
+                        next_step += waited
+                        if lost_since is not None:
+                            lost_since += waited
+                        pending, lateral_shift, lateral_dir = None, False, 0
+                        previous = Scene()
+                        continue
+                    block_retries[0] = 0
                     previous = Scene()
                     task.sleep(.10)
                     continue
@@ -1020,158 +1074,163 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
             raise search_limit(fresh)
 
         for _ in range(42):
-            turned_direction = None
-            if reward and (view.page in ('reward_world','reward_adjacent')
-                           or (view.page == walk and view.reward_marker is not None)):
-                view = nearby_reward(view)
-                if view.page == prompt:
-                    return view
-                # 近点交回稳定的方向提示。画内目标沿用过冲记录，换边时按已有规则减半回转；
-                # 只剩屏边提示说明已走过或偏离较多，旧转幅不再适用。
-                # 记下交回方向：下一帧短暂丢标时走原地补读与有界补找，而不是判为页面变化。
-                last_walk, turned_after_walk = None, False
-                settling = False
-                recent_turn = (TURNS[view.page], monotonic())
-                if view.page.endswith('_edge'):
-                    last_motion = turn_cap = None
-                last_edge, edge_streak = None, 0
-                continue
-            if view.page == prompt:
-                return view
-            check = check_budget if reward else guard
-            check()
-            journal.assert_clear()
-            fresh = sample(reward)
-            if not _same_view(view, fresh):
-                # 接近过程中 F 提示可能恰好出现，取消原移动，先确认新状态。
-                if (reward and settling and recent_turn and fresh.page != prompt
-                        and fresh.page in routes | search_pages | {'unknown'}):
-                    # 转向后刚确认的指引在下一帧又变了（丢标、屏边与画内来回、标记跳位）：回到原地重读。
-                    # 已由新帧确认的方向取代转向前的旧方向，持续丢标后的补找也朝确认的一侧。
-                    if view.page in TURNS:
-                        recent_turn = (TURNS[view.page], recent_turn[1])
-                    view = reread(fresh)
-                    if view.page in search_pages | {'unknown'}:
-                        search.open_round('确认指引后持续丢标')
-                        task.info_set('历练导航', f'确认指引后持续丢标，第 {search.rounds} 轮原地补找')
-                        view = search_reward(view, routes, recent_turn[0], turn_cap=turn_cap)
-                        last_motion = None
-                        last_edge, edge_streak = None, 0
-                    continue
-                if reward and fresh.page in search_pages | {'unknown'} and recent_turn:
-                    search.open_round('接近前短暂丢标')
-                    task.info_set('历练导航', '接近前短暂丢标，继续原地补找')
-                    view = search_reward(fresh, routes, recent_turn[0], turn_cap=turn_cap)
-                    last_motion = None
+            try:
+                turned_direction = None
+                if reward and (view.page in ('reward_world','reward_adjacent')
+                               or (view.page == walk and view.reward_marker is not None)):
+                    view = nearby_reward(view)
+                    if view.page == prompt:
+                        return view
+                    # 近点交回稳定的方向提示。画内目标沿用过冲记录，换边时按已有规则减半回转；
+                    # 只剩屏边提示说明已走过或偏离较多，旧转幅不再适用。
+                    # 记下交回方向：下一帧短暂丢标时走原地补读与有界补找，而不是判为页面变化。
+                    last_walk, turned_after_walk = None, False
+                    settling = False
+                    recent_turn = (TURNS[view.page], monotonic())
+                    if view.page.endswith('_edge'):
+                        last_motion = turn_cap = None
                     last_edge, edge_streak = None, 0
                     continue
-                if fresh.page not in routes and fresh.page not in ('unknown','world'):
-                    raise RuntimeError('接近目标时页面变化，停止移动')
-                view = wait({prompt} if fresh.page == prompt else routes, 3)
-                continue
-            if reward and search.spent >= SECONDS_CAP:
-                # 补找与重读的用时已达同场上限：不再按此前确认的指引前进或转向。
-                search.reason = '同场补找时限已到，未继续移动'
-                raise search_limit(fresh)
-            if view.page == walk and moves < 18:
-                native.activity_keys(('w',), .12, check)
-                if moves == 0:
-                    task.info_set('历练导航', '走向奖励' if reward else '走向历练入口')
-                moves += 1
-                last_edge, edge_streak = None, 0
-                last_walk = monotonic()
-                turned_after_walk = False
-            elif reward and view.page in TURNS and turns < 12:
-                requested = TURNS[view.page]
-                side = requested.split('_', 1)[0]
-                marker = fresh.reward_marker
-                confirmed = (view.reward_marker is not None and marker is not None
-                             and max(abs(a-b) for a,b in zip(view.reward_marker,marker)) <= 64)
-                if last_motion is not None and last_motion[0] != side:
-                    if not confirmed:
-                        # 一帧换边或仅屏边提示不能证明真实目标越过中心。
-                        if marker is not None:
-                            view = fresh
-                        task.sleep(.08)
+                if view.page == prompt:
+                    return view
+                check = check_budget if reward else guard
+                check()
+                journal.assert_clear()
+                fresh = sample(reward)
+                block_retries[0] = 0
+                if not _same_view(view, fresh):
+                    # 接近过程中 F 提示可能恰好出现，取消原移动，先确认新状态。
+                    if (reward and settling and recent_turn and fresh.page != prompt
+                            and fresh.page in routes | search_pages | {'unknown'}):
+                        # 转向后刚确认的指引在下一帧又变了（丢标、屏边与画内来回、标记跳位）：回到原地重读。
+                        # 已由新帧确认的方向取代转向前的旧方向，持续丢标后的补找也朝确认的一侧。
+                        if view.page in TURNS:
+                            recent_turn = (TURNS[view.page], recent_turn[1])
+                        view = reread(fresh)
+                        if view.page in search_pages | {'unknown'}:
+                            search.open_round('确认指引后持续丢标')
+                            task.info_set('历练导航', f'确认指引后持续丢标，第 {search.rounds} 轮原地补找')
+                            view = search_reward(view, routes, recent_turn[0], turn_cap=turn_cap)
+                            last_motion = None
+                            last_edge, edge_streak = None, 0
                         continue
-                    if overshoots >= 4:
-                        raise RuntimeError('已完成 4 次过冲回转，目标仍不稳定，未领奖')
-                    overshoots += 1
-                    turn_cap = (last_motion[1], last_motion[2]*2)
-                    last_motion = None  # 回中或边缘重试不重复累计同一次过冲。
-                    task.info_set('历练导航', f'奖励标记确认换边，过冲 {overshoots}/4，按上一转幅度的一半回转')
-                divisor = 1
-                actual = requested
-                if turn_cap is not None:
-                    suffix, divisor = turn_cap
-                    actual = side + suffix
-                search.before_turn(fresh, divisor)
-                if search.stills >= STILL_CAP:
-                    search.reason = f'{view.page} 持续不变'
-                    raise search_limit(fresh)
-                outcome = (native.training_turn(actual, check, divisor=divisor)
-                           if divisor > 1 else native.training_turn(actual, check))
-                if outcome in ('turned', 'recentered', 'edge_retry'):
-                    search.after_turn(outcome, aimed=True)
-                if outcome == 'turned':
-                    turns += 1
-                    turned_direction = actual
-                    if confirmed:
-                        last_motion = (side, actual[len(side):], divisor)
-                    elif last_motion is not None and last_motion[0] == side:
-                        last_motion = (side, actual[len(side):], divisor)
-                    recent_turn = (turned_direction, monotonic())
-                    if view.page.endswith('_edge'):
-                        edge_streak = edge_streak + 1 if last_edge == view.page else 1
-                        last_edge = view.page
-                    else:
+                    if reward and fresh.page in search_pages | {'unknown'} and recent_turn:
+                        search.open_round('接近前短暂丢标')
+                        task.info_set('历练导航', '接近前短暂丢标，继续原地补找')
+                        view = search_reward(fresh, routes, recent_turn[0], turn_cap=turn_cap)
+                        last_motion = None
                         last_edge, edge_streak = None, 0
-                    if turn_probe is not None:
-                        turn_probe(f'{turns}/12 {actual} turned · 步幅 1/{divisor}')
-                elif outcome == 'recentered':
-                    recentered += 1
-                    if turn_probe is not None:
-                        turn_probe(f'回中 {recentered} 次 · 转向 {turns}/12 {actual} recentered · 步幅 1/{divisor}')
-                if outcome == 'turned':
-                    if turned_after_walk:
+                        continue
+                    if fresh.page not in routes and fresh.page not in ('unknown','world'):
+                        raise RuntimeError('接近目标时页面变化，停止移动')
+                    view = wait({prompt} if fresh.page == prompt else routes, 3)
+                    continue
+                if reward and search.spent >= SECONDS_CAP:
+                    # 补找与重读的用时已达同场上限：不再按此前确认的指引前进或转向。
+                    search.reason = '同场补找时限已到，未继续移动'
+                    raise search_limit(fresh)
+                if view.page == walk and moves < 18:
+                    native.activity_keys(('w',), .12, check)
+                    if moves == 0:
+                        task.info_set('历练导航', '走向奖励' if reward else '走向历练入口')
+                    moves += 1
+                    last_edge, edge_streak = None, 0
+                    last_walk = monotonic()
+                    turned_after_walk = False
+                elif reward and view.page in TURNS and turns < 12:
+                    requested = TURNS[view.page]
+                    side = requested.split('_', 1)[0]
+                    marker = fresh.reward_marker
+                    confirmed = (view.reward_marker is not None and marker is not None
+                                 and max(abs(a-b) for a,b in zip(view.reward_marker,marker)) <= 64)
+                    if last_motion is not None and last_motion[0] != side:
+                        if not confirmed:
+                            # 一帧换边或仅屏边提示不能证明真实目标越过中心。
+                            if marker is not None:
+                                view = fresh
+                            task.sleep(.08)
+                            continue
+                        if overshoots >= 4:
+                            raise RuntimeError('已完成 4 次过冲回转，目标仍不稳定，未领奖')
+                        overshoots += 1
+                        turn_cap = (last_motion[1], last_motion[2]*2)
+                        last_motion = None  # 回中或边缘重试不重复累计同一次过冲。
+                        task.info_set('历练导航', f'奖励标记确认换边，过冲 {overshoots}/4，按上一转幅度的一半回转')
+                    divisor = 1
+                    actual = requested
+                    if turn_cap is not None:
+                        suffix, divisor = turn_cap
+                        actual = side + suffix
+                    search.before_turn(fresh, divisor)
+                    if search.stills >= STILL_CAP:
+                        search.reason = f'{view.page} 持续不变'
+                        raise search_limit(fresh)
+                    outcome = (native.training_turn(actual, check, divisor=divisor)
+                               if divisor > 1 else native.training_turn(actual, check))
+                    if outcome in ('turned', 'recentered', 'edge_retry'):
+                        search.after_turn(outcome, aimed=True)
+                    if outcome == 'turned':
+                        turns += 1
+                        turned_direction = actual
+                        if confirmed:
+                            last_motion = (side, actual[len(side):], divisor)
+                        elif last_motion is not None and last_motion[0] == side:
+                            last_motion = (side, actual[len(side):], divisor)
+                        recent_turn = (turned_direction, monotonic())
+                        if view.page.endswith('_edge'):
+                            edge_streak = edge_streak + 1 if last_edge == view.page else 1
+                            last_edge = view.page
+                        else:
+                            last_edge, edge_streak = None, 0
+                        if turn_probe is not None:
+                            turn_probe(f'{turns}/12 {actual} turned · 步幅 1/{divisor}')
+                    elif outcome == 'recentered':
+                        recentered += 1
+                        if turn_probe is not None:
+                            turn_probe(f'回中 {recentered} 次 · 转向 {turns}/12 {actual} recentered · 步幅 1/{divisor}')
+                    if outcome == 'turned':
+                        if turned_after_walk:
+                            last_walk = None
+                        turned_after_walk = True
+                    else:
                         last_walk = None
-                    turned_after_walk = True
+                    if outcome == 'edge_retry':
+                        task.info_set('历练导航', f'鼠标已到边缘，重新识别奖励方向 {turns}/12')
+                    elif outcome == 'recentered':
+                        task.info_set('历练导航', f'鼠标回中 {recentered} 次，独立计数；已转向 {turns}/12')
+                    else:
+                        direction = '右' if 'right' in TURNS[view.page] else '左'
+                        mode = ('屏边大转向' if view.page.endswith('_edge') else
+                                '远端大转向' if view.page.endswith('_far') else '对准微调')
+                        task.info_set('历练导航', f'奖励在{direction}侧，{mode} {turns}/12')
                 else:
+                    break
+                task.sleep(.06)
+                can_step = (reward and last_walk is not None and monotonic()-last_walk <= 2)
+                direction = turned_direction
+                if direction is None and recent_turn and monotonic() - recent_turn[1] <= 2:
+                    direction = recent_turn[0]
+                # Keep the short final approach from a just-confirmed centered box.
+                # An off-center target lost after a turn uses in-place reacquisition.
+                can_search = reward and direction is not None and (turned_direction is not None or not can_step)
+                view = wait(routes, .64 if can_search else 3, allow_final_step=can_step,
+                            search_fallback=can_search, allow_unread_search=can_search,
+                            reason='未确认目标指引或交互提示，停止移动')
+                if can_search and view.page in search_pages | {'unknown'}:
+                    view = reread()
+                settling = can_search
+                same_edge_stalled = edge_streak >= 4 and view.page == last_edge
+                if can_search and (view.page in search_pages | {'unknown'} or same_edge_stalled):
                     last_walk = None
-                if outcome == 'edge_retry':
-                    task.info_set('历练导航', f'鼠标已到边缘，重新识别奖励方向 {turns}/12')
-                elif outcome == 'recentered':
-                    task.info_set('历练导航', f'鼠标回中 {recentered} 次，独立计数；已转向 {turns}/12')
-                else:
-                    direction = '右' if 'right' in TURNS[view.page] else '左'
-                    mode = ('屏边大转向' if view.page.endswith('_edge') else
-                            '远端大转向' if view.page.endswith('_far') else '对准微调')
-                    task.info_set('历练导航', f'奖励在{direction}侧，{mode} {turns}/12')
-            else:
-                break
-            task.sleep(.06)
-            can_step = (reward and last_walk is not None and monotonic()-last_walk <= 2)
-            direction = turned_direction
-            if direction is None and recent_turn and monotonic() - recent_turn[1] <= 2:
-                direction = recent_turn[0]
-            # Keep the short final approach from a just-confirmed centered box.
-            # An off-center target lost after a turn uses in-place reacquisition.
-            can_search = reward and direction is not None and (turned_direction is not None or not can_step)
-            view = wait(routes, .64 if can_search else 3, allow_final_step=can_step,
-                        search_fallback=can_search, allow_unread_search=can_search,
-                        reason='未确认目标指引或交互提示，停止移动')
-            if can_search and view.page in search_pages | {'unknown'}:
-                view = reread()
-            settling = can_search
-            same_edge_stalled = edge_streak >= 4 and view.page == last_edge
-            if can_search and (view.page in search_pages | {'unknown'} or same_edge_stalled):
-                last_walk = None
-                reason = '同侧屏边提示持续，未找到画内奖励' if same_edge_stalled else '转向后丢失奖励指引'
-                search.open_round(reason)
-                task.info_set('历练导航', f"{reason}，第 {search.rounds} 轮原地补找")
-                view = search_reward(view, routes, direction, turn_cap=turn_cap)
-                last_motion = None
-                last_edge, edge_streak = None, 0
+                    reason = '同侧屏边提示持续，未找到画内奖励' if same_edge_stalled else '转向后丢失奖励指引'
+                    search.open_round(reason)
+                    task.info_set('历练导航', f"{reason}，第 {search.rounds} 轮原地补找")
+                    view = search_reward(view, routes, direction, turn_cap=turn_cap)
+                    last_motion = None
+                    last_edge, edge_streak = None, 0
+            except WindowTemporarilyBlocked as exc:
+                recover_blocked(exc)
+                continue
         raise RuntimeError('接近目标未完成，未继续移动')
 
     journal.assert_clear()
@@ -1279,7 +1338,13 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
     if view.page != 'battle':
         raise RuntimeError('未确认限时战斗')
     receipt.entered = True
-    task.info_set('历练', combat.run_combat(task, native, lease, journal, training=True))
+    while True:
+        try:
+            task.info_set('历练', combat.run_combat(task, native, lease, journal, training=True))
+            block_retries[0] = 0
+            break
+        except WindowTemporarilyBlocked as exc:
+            recover_blocked(exc)
     if not can_pay() or baseline is None:
         return '无入场前精力基线或未授权，战斗已停止，未领取或放弃奖励'
     reward = True
