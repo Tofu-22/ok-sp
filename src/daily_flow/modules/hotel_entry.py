@@ -198,9 +198,16 @@ def _registration(frame, task):
     wanted = difficulty.target(getattr(task, 'config', {}), highest)
     if not wanted or _text(frame,task,(1430,97,1650,138)) != LAYER:
         return None
-    if _text(frame,task,(1539,953,1742,1026)) != '登记入住':
+    register_btn = _text(frame,task,(1539,953,1742,1026)) == '登记入住'
+    resume_btn = (not register_btn
+                  and _text(frame,task,(1630,953,1850,1026)) == '续订客房'
+                  and '终止并结算' in _text(frame,task,(1405,953,1625,1026)))
+    if not (register_btn or resume_btn):
         return None
     if wanted != selected:
+        # 已有进行中的旅馆进度（续订客房）时，不切去别的难度，也不点终止并结算。
+        if resume_btn:
+            return None
         # 点击徽章内侧，避开难度文字与选中光带。
         x = difficulty.CENTERS[difficulty.TIERS.index(wanted)]
         return '选择难度' + wanted, (x+17, 959)
@@ -214,6 +221,13 @@ def _registration(frame, task):
         title = _text(frame,task,(1430,136,1524,169))
     if not difficulty.title_matches(frame, title, selected):
         return None
+    if resume_btn:
+        # 续订页左侧是黑色「终止并结算」，右侧才是金色「续订客房」；核实左右双翼金底后点左翼。
+        for x in (1645, 1790):
+            wing = frame[970:1006,x:x+40,:3]
+            if (wing.min(axis=2) > 116).mean() < .70 or wing[:,:,1].mean() < 160:
+                return None
+        return '续订客房难度' + wanted, (1665, 988)
     # 金色按钮有明暗动画，分别核实文字两侧亮底。点击左翼以便悬停后再读文字。
     for x in (1510, 1700):
         wing = frame[970:1006,x:x+65,:3]

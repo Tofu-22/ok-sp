@@ -55,7 +55,8 @@ class HotelFlowTests(unittest.TestCase):
                    'todo_card':('点击希尔伯特旅馆卡片',(574,526)),
                    'wagon':('进入希尔伯特旅馆','f'),
                    'lobby':('选择辉煌岁月层级',(1235,981)), 'tier':('选择难度I',(116,959)),
-                   'hard':('登记入住难度III',(1518,988)), 'register':('登记入住难度I',(1518,988))}
+                   'hard':('登记入住难度III',(1518,988)), 'register':('登记入住难度I',(1518,988)),
+                   'resume':('续订客房难度IV',(1665,988))}
         cards = {'c':('选择催化剂',(960,512)), 'cc':('确认催化剂',(1638,989)),
                   'l':('选择礼宾卡',hotel.hotel_cards.CARD_CENTERS[courtesy_slot-1]), 'lc':('确认礼宾卡',(1638,989))}
         cards.update(l2=cards['l'], lc2=cards['lc'], c2=cards['c'], cc2=cards['cc'])
@@ -939,3 +940,19 @@ class HotelFlowTests(unittest.TestCase):
                 p.stop()
         self.assertEqual(pitch_calls, [-300])
         self.assertEqual(scan_count[0], hotel.MAX_SCANS)
+
+    def test_resume_room_clicks_once_and_authorizes_midrun_room(self):
+        msg, actions = self.simulate(
+            [scene('resume')]*4 + [scene('door', (5, 12), 'IV'), scene('paid')],
+            config={'旅馆难度': '最高'},
+        )
+        self.assertEqual(actions.count('hotel_续订客房难度IV'), 1)
+        self.assertIn('w', actions)
+        self.assertIn('停止', msg)
+
+        msg, actions = self.simulate(
+            [scene('resume')]*10 + [scene('lobby')]*3,
+            config={'旅馆难度': '最高'},
+        )
+        self.assertEqual(actions, ['hotel_续订客房难度IV'])
+        self.assertIn('未重复提交', msg)

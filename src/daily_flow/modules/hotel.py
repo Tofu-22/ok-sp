@@ -214,7 +214,7 @@ _ENTRY_STAGE = {
 def _entry_stage_for(label):
     if label in _ENTRY_STAGE:
         return _ENTRY_STAGE[label]
-    if label.startswith(('选择难度', '登记入住难度')):
+    if label.startswith(('选择难度', '登记入住难度', '续订客房难度')):
         return 7
     return None
 
@@ -1104,7 +1104,7 @@ def run_hotel(task, native, lease, journal):
                     if follow_fn(sample()[0]) != action:
                         break
         elif isinstance(target, tuple):
-            registering = label.startswith('登记入住难度')
+            registering = label.startswith(('登记入住难度', '续订客房难度'))
             roster_submitting = label == '选人登记入住'
             card_action = label[2:] in ('礼宾卡', '催化剂', '纪念品')
             buff_kind = label[2:] if card_action and label[2:] in hotel_cards.BUFF_KINDS else None
@@ -1199,7 +1199,7 @@ def run_hotel(task, native, lease, journal):
                 card_teleporting = card_left_todo = False
                 wagon_entering = wagon_left_prompt = False
             if registering:
-                expected = label.removeprefix('登记入住难度')
+                expected = label.removeprefix('登记入住难度').removeprefix('续订客房难度')
                 registered = authorized = True
                 task.info_set('旅馆目标难度', expected)
             if roster_submitting:

@@ -213,3 +213,27 @@ class HotelEntryTests(unittest.TestCase):
         self.words[(1132, 947, 1350, 1011)] = entry.LAYER
         self.words[(72, 285, 235, 356)] = '每周报酬'
         self.assertEqual(self.read(), ('选择辉煌岁月层级', (1235, 981)))
+
+    def test_resume_room_accepts_matching_tier_and_rejects_mismatch_or_dark_button(self):
+        self.task.config = {difficulty.MODE: '最高'}
+        self.registration(3, 3)
+        self.words[(1539, 953, 1742, 1026)] = '吉算续订'
+        self.words[(1405, 953, 1625, 1026)] = '口终止并结算口'
+        self.words[(1630, 953, 1850, 1026)] = '续订客房'
+        self.frame[969:1007, 1415:1615] = 35
+        self.frame[969:1007, 1645:1835] = (145, 195, 210)
+        self.assertEqual(self.read(), ('续订客房难度IV', (1665, 988)))
+
+        # 目标难度与当前进行中的进度不一致时拒绝切换，也不点终止并结算。
+        self.task.config = {difficulty.MODE: '最低'}
+        self.assertIsNone(self.read())
+        self.task.config = {difficulty.MODE: '最高'}
+
+        # 缺少左侧「终止并结算」上下文时拒绝。
+        self.words[(1405, 953, 1625, 1026)] = ''
+        self.assertIsNone(self.read())
+        self.words[(1405, 953, 1625, 1026)] = '口终止并结算口'
+
+        # 右侧「续订客房」金底左翼变暗时拒绝。
+        self.frame[970:1006, 1645:1685] = 80
+        self.assertIsNone(self.read())
