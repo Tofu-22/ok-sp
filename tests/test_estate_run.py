@@ -250,6 +250,39 @@ class EstateRunTests(unittest.TestCase):
             self.assertEqual(self.runflow.pending,INCOME)
             self.assertEqual(self.keys.count(INCOME),1)
 
+    def test_status_only_income_accepts_regen_after_clear_but_requires_zero_frame(self):
+        before = replace(self.mid, amount=(2327, 100), balance=(349649, 859386), rate=(270, 12))
+        half_cleared = replace(before, amount=(0, 100), available=False, cooldown=300)
+        cleared = replace(before, amount=(0, 0), available=False, cooldown=299)
+        regen = replace(before, amount=(0, 6), available=False, cooldown=298)
+        self.runflow.income_status_only = True
+        self.show(before)
+        self.assertEqual(self.runflow.pending, INCOME)
+        self.assertIsNone(self.runflow.tick(half_cleared, self.time + .5))
+        self.assertFalse(self.runflow.income_cleared)
+        self.assertIsNone(self.runflow.tick(cleared, self.time + 1.0))
+        self.assertTrue(self.runflow.income_cleared)
+        self.assertEqual(self.runflow.pending, INCOME)
+        self.time += 1.5
+        self.assertEqual(self.runflow.tick(regen, self.time), ESC)
+        self.keys.append(ESC)
+        self.back()
+        self.assertIsNone(self.runflow.pending)
+        self.assertFalse(self.runflow.income_cleared)
+        self.assertEqual(self.keys.count(INCOME), 1)
+        self.assertIn('普通收益已清零并进入冷却', self.runflow.report())
+
+        # 从未观测到 (0, 0) 时不得仅凭半清零和少量回涨核销。
+        self.setUp()
+        self.runflow.income_status_only = True
+        self.show(before)
+        self.assertIsNone(self.runflow.tick(half_cleared, self.time + .5))
+        self.assertIsNone(self.runflow.tick(regen, self.time + 1.0))
+        self.assertIsNone(self.runflow.tick(replace(regen, amount=(3, 6), cooldown=297), self.time + 1.5))
+        self.assertEqual(self.runflow.pending, INCOME)
+        self.assertFalse(self.runflow.income_cleared)
+        self.assertEqual(self.keys.count(INCOME), 1)
+
     def test_no_blind_input(self):
         self.show(replace(self.start, balance=EMPTY))
         self.back()

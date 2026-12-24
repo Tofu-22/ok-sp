@@ -78,6 +78,7 @@ class EstateRun:
         self.pending = None
         self.pending_since = None
         self.settled_at = None
+        self.income_cleared = False
         self.before = None
         self.notes = []
         self.reason = None  # 读取方写入的本帧拒绝分类
@@ -136,6 +137,7 @@ class EstateRun:
         elif action == INCOME and self.pending == INCOME and self.pending_since is None:
             self.pending_since = now
             self.settled_at = None
+            self.income_cleared = False
 
     def diagnosis(self):
         """脱敏诊断：只含阶段、拒绝分类、帧数和耗时。"""
@@ -216,6 +218,11 @@ class EstateRun:
                 and view.page == ESTATE and view.amount == (0, 0)
                 and not view.available and view.cooldown is not None and view.cooldown > 0):
             self.settled_at = now
+        if (self.pending == INCOME and self.before is not None and self.before.stage is not None
+                and view.page == ESTATE and view.stage == self.before.stage
+                and view.amount == (0, 0) and not view.available
+                and view.cooldown is not None and view.cooldown > 0):
+            self.income_cleared = True
         if self._entry() and self.rounds and stable in (HOME, MENU):
             # 追加复核中已稳定回到主界面或主菜单：立即处理，不等本轮结束。
             return self._entry_stop(stable, now)
@@ -223,14 +230,17 @@ class EstateRun:
             self.expected = MENU
         if self.income_status_only and self.pending == INCOME:
             old = self.before
-            if (old is not None and old.ready and old.stage is not None and previous is not None
-                    and previous_time is not None and self.expected == ESTATE
+            if (self.income_cleared and old is not None and old.ready and old.stage is not None
+                    and previous is not None and previous_time is not None and self.expected == ESTATE
                     and all(v.page == ESTATE and v.stage == old.stage and not v.available
-                            and v.amount == (0, 0) and v.cooldown is not None and v.cooldown > 0
+                            and None not in v.amount and v.cooldown is not None and v.cooldown > 0
                             for v in (previous, view))
-                    and 0 <= previous.cooldown - view.cooldown <= now - previous_time + 1.5):
+                    and 0 <= previous.cooldown - view.cooldown <= now - previous_time + 1.5
+                    and all(0 <= a <= b for a, b in zip(previous.amount, view.amount))
+                    and (view.amount == (0, 0) or (None not in old.amount and sum(view.amount) < sum(old.amount)))):
                 self.notes.append('普通收益已清零并进入冷却 ' + clock(view.cooldown) + '；未逐笔核对金额。')
                 self.pending = self.pending_since = self.settled_at = None
+                self.income_cleared = False
                 return self._leave(now)
             return
         if stable == UNKNOWN or stable != self.expected:
@@ -263,6 +273,7 @@ class EstateRun:
                 return
             self.notes.append('里程碑已核验，余额增加 ' + pair(old.milestone))
             self.pending = self.pending_since = self.settled_at = None
+            self.income_cleared = False
         elif self.pending == INCOME:
             old = self.before
             change = delta(old, view)
@@ -284,6 +295,7 @@ class EstateRun:
             else:
                 return
             self.pending = self.pending_since = self.settled_at = None
+            self.income_cleared = False
             return self._leave(now)
         elif view.milestone_ready is False:
             self.notes.append('里程碑未亮，跳过。')
@@ -305,6 +317,7 @@ class EstateRun:
         self.pending = BONUS if view.milestone_ready else INCOME
         self.pending_since = None
         self.settled_at = None
+        self.income_cleared = False
         return self._send(self.pending, ESTATE, now)
 
     def report(self, scope='独立窗口'):

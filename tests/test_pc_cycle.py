@@ -74,6 +74,37 @@ class PcCycleTests(unittest.TestCase):
                 self.assertEqual(read_pc(frame, self.task, None, 'mail'), Snapshot())
             confirm.assert_not_called()
 
+    def test_overlay_ocr_fallback_when_close_text_template_misses_on_4k(self):
+        frame = SimpleNamespace(shape=(1080, 1920, 3))
+
+        def find(_, features, spec, threshold):
+            return (960, 235) if spec.name == 'sp_auto_mail_got' else None
+
+        word = SimpleNamespace(name='点击空白区域关闭', x=10, y=10, width=20, height=20)
+        task = SimpleNamespace(
+            info_set=lambda *_: None,
+            sleep=lambda _: None,
+            ocr=lambda frame=None, **kw: [word],
+        )
+        with patch('src.daily_flow.modules.pc_ui.unique_hit', find), \
+             patch('src.daily_flow.ocr.read_region_words', return_value=('点击空白区域关闭',)):
+            self.assertEqual(read_pc(frame, task, None, 'roam'), self.overlay)
+
+    def test_home_hud_h_bright_sky_fallback_requires_tab_and_esc_or_alt(self):
+        import numpy as np
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        scores = {'hud_h': .71, 'hud_tab': .85, 'hud_esc': .85}
+
+        def find(_, features, spec, threshold):
+            key = spec.name.removeprefix('sp_auto_')
+            return (100, 100) if scores.get(key, 0.0) >= threshold else None
+
+        with patch('src.daily_flow.modules.pc_ui.unique_hit', find):
+            self.assertEqual(read_pc(frame, None, None, 'roam'), self.home)
+            scores.pop('hud_tab')
+            scores['hud_j'] = .90
+            self.assertEqual(read_pc(frame, None, None, 'roam'), Snapshot())
+
     def run_screens(self, module, *screens):
         state = iter(screens)
         self.current = next(state)

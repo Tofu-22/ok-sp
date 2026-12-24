@@ -28,15 +28,19 @@ def observe_reward_marker(frame, hit, edge_hit=None, evidence=None, *, near_hint
             evidence[source] = tuple(map(int, point))
         return point
     edge_hit = edge_hit or hit
-    def world(find):
+    def h_anchor(find):
         return (find('hud_h',310,25,365,88,.75)
+                or (find('hud_h',310,25,365,88,.68) and find('hud_tab',1780,1008,1895,1069,.80)))
+
+    def world(find):
+        return (h_anchor(find)
                 and (find('hud_alt',1780,77,1895,135,.81) or find('hud_esc',1780,77,1895,135,.81)))
 
     original_world = world(hit)
     gray_world = original_world or world(edge_hit)
     # The fallback may only propose a bounded edge turn. It never supplies
     # the movement or claim UI state, and still needs both world HUD anchors.
-    weak_edge_world = (edge_hit('hud_h',310,25,365,88,.75)
+    weak_edge_world = (h_anchor(edge_hit)
                        and (edge_hit('hud_alt',1780,77,1895,135,.76)
                             or edge_hit('hud_esc',1780,77,1895,135,.76)))
     # A front-facing reward icon is distinct from the directional HUD.

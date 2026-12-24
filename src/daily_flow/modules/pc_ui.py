@@ -97,6 +97,14 @@ def read_pc(frame, task, features, mode):
     if not title:
         title = hit('mail_got', 874, 182, 1046, 284, threshold=.83)
     hint = hit('close_text', 814, 932, 1106, 1030, threshold=.81)
+    if title and not hint and callable(getattr(task, 'ocr', None)):
+        from src.daily_flow.ocr import read_region_words
+        try:
+            words = ''.join(read_region_words(frame, task, 800, 920, 1120, 1030))
+        except (RuntimeError, AttributeError):
+            words = ''
+        if words == '点击空白区域关闭':
+            hint = (960, 990)
     if title or hint:
         return Snapshot(OVERLAY, (Target(CLOSE, (960, 910)),)) if title and hint else Snapshot()
 
@@ -109,6 +117,8 @@ def read_pc(frame, task, features, mode):
     # Alt 和 Tab 仅作视觉标记，两种主界面共用 Esc 导航。
     esc = hit('hud_esc', 1780, 77, 1895, 135, threshold=.81)
     alt = not esc and hit('hud_alt', 1780, 77, 1895, 135, threshold=.81)
+    if not h and tab and (esc or alt):
+        h = hit('hud_h', 310, 25, 365, 88, threshold=.68)
     home = h and (tab or j) and (esc or alt)
     if menu or label:
         if home or not (menu and label):

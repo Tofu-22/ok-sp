@@ -30,6 +30,25 @@ def direct(frame, hit):
         return button
 
 
+def _gate_label(items, target, group):
+    titles = []
+    groups = []
+    for w in items:
+        text = w.text.strip().replace(' ', '')
+        if text == target:
+            titles.append(w)
+        elif text == group:
+            groups.append(w)
+    if not titles or not groups:
+        return False
+    if not all(hasattr(w, 'x') and hasattr(w, 'y') for w in (*titles, *groups)):
+        return tuple(w.text.strip().replace(' ', '') for w in items) == (target, group)
+    return any(
+        abs(t.x - g.x) <= 0.05 and 0.005 <= g.y - t.y <= 0.08
+        for t in titles for g in groups
+    )
+
+
 def recognize(frame, task, hit, target):
     if target not in TARGETS or indirect(hit):
         return Scene()
@@ -54,12 +73,12 @@ def recognize(frame, task, hit, target):
                 return Scene('travel',point)
         return Scene()
 
-    if hit('hud_h',310,25,365,88,.75):
+    if hit('hud_h',310,25,365,88,.75) or (hit('hud_h',310,25,365,88,.68) and hit('hud_tab',1780,1008,1895,1069,.80)):
         # 传送后只允许朝正前方的同名、同分类标记短距离接近。
         if target == EXERCISE and any(
                 hit('training_'+key,580,160,1120,473,.72)
                 for key in ('gate','gate_med','gate_mid','gate_walk','gate_near','portal1','portal2')):
             return Scene('gate_walk')
-        if words((580,160,1120,464)) == (target, category(target)):
+        if callable(getattr(task, 'ocr', None)) and _gate_label(_read(task, frame, (580,160,1120,464)), target, category(target)):
             return Scene('gate_walk')
     return Scene()

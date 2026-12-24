@@ -777,3 +777,60 @@ class TrainingRunTest(unittest.TestCase):
         plan = tr.estimate({tr.ALLOW: False, tr.RATE: tr.DOUBLE})
         self.assertIn('未授权', plan.reason)
         self.assertNotIn('最多', plan.text())
+
+    def test_reentry_waits_for_entrance_prompt_before_skipping_world(self):
+        # 1) 出本后先出现约 1.5s 大世界 HUD，再出现 [F] 开启历练：应等待并正常进入下一场。
+        clock = [0.0]
+        self.task.sleep = lambda dt: clock.__setitem__(0, clock[0] + dt)
+        state = ['world']
+        native = Mock()
+
+        def press(buttons, seconds, guard):
+            guard()
+            self.assertEqual(buttons, ('f',))
+            state[0] = 'enter'
+
+        native.activity_keys.side_effect = press
+
+        def sample(reward=False):
+            if state[0] == 'enter':
+                return tr.Scene('enter', (1675, 987), 200, 4)
+            if clock[0] < 1.5:
+                return tr.Scene('world')
+            return tr.Scene('open_prompt')
+
+        with patch.object(tr, 'monotonic', side_effect=lambda: clock[0]):
+            result = tr.execute(self.task, native, Mock(), self.journal, sample, lambda: None,
+                                target=tr.EXERCISE, expected_energy=180, from_restart=False, direct_only=False)
+        native.activity_keys.assert_called_once()
+        self.assertIn('扣减不符', result)
+
+        # 2) 超过 3.5s 仍停在大世界：安全跳过，不发输入。
+        clock[0] = 0.0
+        native.reset_mock()
+        with patch.object(tr, 'monotonic', side_effect=lambda: clock[0]):
+            result = tr.execute(self.task, native, Mock(), self.journal, lambda _=False: tr.Scene('world'),
+                                lambda: None, target=tr.EXERCISE, expected_energy=180,
+                                from_restart=False, direct_only=False)
+        native.activity_keys.assert_not_called()
+        self.assertIn('连续挑战未回到本副本入口', result)
+
+    def test_observe_reward_marker_bright_sky_hud_h_requires_tab_and_esc_or_alt(self):
+        import numpy as np
+        from src.daily_flow.modules.training_reward_vision import observe_reward_marker
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+
+        def make_hit(scores):
+            def hit(name, x, y, r, b, threshold=.9):
+                return (x + 1, y + 1) if scores.get(name, 0.0) >= threshold else None
+            return hit
+
+        # hud_h 降至 0.71（高亮天空）但 hud_tab 与 hud_esc/hud_alt 均稳健命中时仍确认大世界。
+        for corner in ('hud_esc', 'hud_alt'):
+            with self.subTest(corner=corner):
+                hit = make_hit({'hud_h': .71, 'hud_tab': .85, corner: .85})
+                self.assertEqual(observe_reward_marker(frame, hit).page, 'reward_world')
+
+        # 缺少 hud_tab 时不得放宽 hud_h。
+        hit_no_tab = make_hit({'hud_h': .71, 'hud_alt': .85})
+        self.assertEqual(observe_reward_marker(frame, hit_no_tab).page, 'unknown')

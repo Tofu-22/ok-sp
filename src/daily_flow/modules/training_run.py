@@ -581,8 +581,10 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
     near = NearBudget()  # 本场近点对齐共用；重入近点不重置，下一场重算
 
     def wait(accepted, timeout=10, *, allow_final_step=False, search_fallback=False, search_edge=None, allow_unread_search=False,
-             reason='未确认历练下一步，停止操作'):
-        until = monotonic()+timeout
+             defer_world=0.0, reason='未确认历练下一步，停止操作'):
+        now = monotonic()
+        until = now+timeout
+        world_after = now+defer_world
         last = None
         stable_world = False
         while monotonic() < until:
@@ -594,7 +596,8 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                     raise RuntimeError('单倍提交后出现双倍标记，需人工核对')
                 if limit == 60 and not view.double_badge:
                     view = Scene()
-            if view.page in accepted and _same_view(last, view):
+            if (view.page in accepted and _same_view(last, view)
+                    and (view.page != 'world' or monotonic() >= world_after)):
                 return view
             stable_world = ((view.page in (search_pages if search_fallback else {'reward_world'})
                              or (search_fallback and view.page == search_edge))
@@ -1157,7 +1160,8 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
     starts = {'prep','scroll','list','travel','gate_walk','open_prompt','difficulty','enter','battle'}
     if expected_energy is not None:
         starts.add('world')
-    view = wait({'battle'} if from_restart else starts, 6)
+    reentry = expected_energy is not None and not from_restart
+    view = wait({'battle'} if from_restart else starts, 8 if reentry else 6, defer_world=3.5 if reentry else 0.0)
     if direct_only and expected_energy is None and view.page not in ('prep', 'scroll', 'list'):
         raise NotFromList('一键日常需从历练列表核对直达传送，未接管现场')
     baseline = expected_energy if from_restart else view.energy
