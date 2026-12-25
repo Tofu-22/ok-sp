@@ -197,6 +197,14 @@ def room_prompt(frame, task, *, progress=None):
         if _NEXT_ROOM_PROMPT.search(joined) or any(w in _DOOR_NAMES for w in words):
             tight = ''.join(_read(frame, task, 65, 284, 340, 332))
             matched = bool(_NEXT_ROOM_PROMPT.fullmatch(tight))
+            if not matched:
+                # 门名紧贴提示行下方时（如补给商店在 y≈320..345），收窄底边再做严格整行核对。
+                tight_line = ''.join(_read(frame, task, 65, 284, 340, 322))
+                matched = bool(_NEXT_ROOM_PROMPT.fullmatch(tight_line))
+                if not matched and tight_line.endswith(('F', 'f')):
+                    # 浮动 [F] 钩索贴在「房间」右侧（x>=305）时，收窄右边界再做严格整行核对。
+                    tight_right = ''.join(_read(frame, task, 65, 284, 304, 322))
+                    matched = bool(_NEXT_ROOM_PROMPT.fullmatch(tight_right))
     if not matched:
         # 第一行被亮色背景/图标遮挡时，结合第二行「(可选)消耗精力换取奖励」（仅通关选门后出现）交叉判定。
         second = ''.join(_read(frame, task, 65, 316, 380, 364))
@@ -269,8 +277,8 @@ def _supply_marker(frame, x, y):
     for u,v,w,h,n in cv2.connectedComponentsWithStats(bars)[2][1:]:
         u,v,w,h,n = map(int,(u,v,w,h,n))
         if (38 <= w <= 290 and 3 <= h <= .36*w and n >= 2*w
-                and abs(u+w//2-155) <= max(22,.32*w) and 1.35*w <= v <= 4*w
-                and v+h+15 < len(g) and (g[v-w:v-5,u:u+w]<90).mean()>.60
+                and abs(u+w//2-155) <= max(22,.45*w) and 1.35*w <= v <= 4*w
+                and v+h+15 < len(g) and (g[v-w:v-5,u:u+w]<90).mean()>.50
                 and (g[v+h+5:v+h+15,u:u+w]<105).mean()>.55):
             return True
     return False
@@ -291,7 +299,7 @@ def _lit_portal(frame, x):
     lamps = [(int(u+w//2),int(v+h//2)) for u,v,w,h,n in cv2.connectedComponentsWithStats(lights)[2][1:]
              if 16 <= w <= 85 and 9 <= h <= 65 and n >= 145]
     pairs = [((l+rgt)//2,(y+z)//2,rgt-l) for l,y in lamps for rgt,z in lamps
-             if 440<=rgt-l<=900 and abs(y-z)<=42 and abs((l+rgt)//2-460)<=80]
+             if 440<=rgt-l<=900 and abs(y-z)<=68 and abs((l+rgt)//2-460)<=80]
     if len(pairs)>1 and all(abs(px-pairs[0][0])<=22 and abs(py-pairs[0][1])<=40
                             for px,py,_ in pairs):
         pairs = [min(pairs,key=lambda p:p[1])]
@@ -397,14 +405,19 @@ def _curtain_under_label(frame, x, y):
             continue
         top = max(0, v-round(w*1.8))
         marks = mask[top:v-5,u:u+w]
-        if (all(.012 <= part.mean() <= .4 for part in np.array_split(marks,3))
-                and (g[top:v-5,u:u+w] < 95).mean() > .50):
+        parts = np.array_split(marks,3)
+        dark = (g[top:v-5,u:u+w] < 95).mean()
+        if all(.012 <= part.mean() <= .4 for part in parts) and dark > .50:
+            return True
+        if (n >= w*5 and abs(u+w//2-145) <= 15
+                and marks.size and all(.003 <= part.mean() <= .4 for part in parts)
+                and parts[1].mean() >= .015 and dark > .85):
             return True
     return False
 
 
 def _opening_under_label(frame, x, y):
-    return any(abs(cx-x) <= max(22, width//4) and cy-y <= 160
+    return any(abs(cx-x) <= max(22, width//4) and cy-y <= 185
                for cx,cy,width in _gold_openings(frame, x-175, y+16, x+175, 1030, 40, 305))
 
 
@@ -433,9 +446,48 @@ def _marker(frame, x, y, kind):
     if kind == '补给门' and _supply_marker(frame, x, y):
         return True
     # 电话旁角色可能挡住一半门槛。首领冠徽也有红白配色，须同时有同轴发光入口。
-    if kind == '首领门' and _battle_marker(frame,x,y) and _lit_portal(frame,x):
+    if kind == '首领门' and _battle_marker(frame, x, y) and (
+            _lit_portal(frame, x) or _boss_portal_under_label(frame, x, y)):
         return True
     return _opening_under_label(frame, x, y) or _curtain_under_label(frame,x,y)
+
+
+def _boss_portal_under_label(frame, x, y):
+    """远/中/近景首领门：核对门名下方左右对称壁灯及按灯距缩放的同轴门槛金带，避免依赖近景大灯距。"""
+    import cv2
+    import numpy as np
+    if frame is None or getattr(frame, 'shape', ())[:2] != (1080, 1920):
+        return False
+    y1, y2 = max(0, y), min(950, y + 400)
+    x1, x2 = max(0, x - 240), min(1920, x + 240)
+    if y2 - y1 < 120 or x2 - x1 < 200:
+        return False
+    area = frame[y1:y2, x1:x2, :3]
+    b, g, r = cv2.split(area)
+    lights = ((r > 204) & (g > 160) & (b > 80) & (r > b)).astype('uint8')
+    lamps = []
+    for u, v, w, h, n in cv2.connectedComponentsWithStats(lights)[2][1:]:
+        u, v, w, h, n = map(int, (u, v, w, h, n))
+        if 8 <= w <= 85 and 6 <= h <= 65 and n >= 55:
+            lamps.append((x1 + u + w // 2, y1 + v + h // 2))
+    spans = [
+        rx - lx
+        for lx, ly in lamps for rx, ry in lamps
+        if rx > lx and 130 <= rx - lx <= 440
+        and abs(ly - ry) <= max(30, int(0.11 * (rx - lx)))
+        and abs((lx + rx) // 2 - x) <= 35 and y <= ly <= y + 140
+    ]
+    if not spans:
+        return False
+    gold = ((r > 145) & (g > 110) & (cv2.subtract(r, b) > 50) & (cv2.subtract(g, b) > 20)).astype('uint8')
+    bars = cv2.morphologyEx(gold, cv2.MORPH_OPEN, np.ones((1, 15), np.uint8))
+    return any(
+        18 <= int(w) <= 140 and 3 <= int(h) <= 28 and int(n) >= 4 * int(w)
+        and abs(x1 + int(u) + int(w) // 2 - x) <= 30
+        and max(95, int(0.55 * span)) <= (y1 + int(v) - y) <= min(360, max(240, int(1.05 * span)))
+        for span in spans
+        for u, v, w, h, n in cv2.connectedComponentsWithStats(bars)[2][1:]
+    )
 
 
 # 主裁区从 320 开始，左侧补读从 240 开始。跟踪须接受补读到的同一门。
@@ -597,7 +649,7 @@ def door_action(frame, task, *, verified_prompt=False, track=None):
             if (track.compensate and not track.prompt_missing
                     and ((sum(map(len,groups.values())) == 1 and groups.get(track.kind)
                           and groups[track.kind][0][1] <= 165
-                          and abs(groups[track.kind][0][0]-track.portal[0]) <= 80)
+                          and abs(groups[track.kind][0][0]-track.portal[0]) <= 130)
                          or (not any(groups.values()) and track.portal[1] < 120))):
                 track.door_stage = '同轴门标复核门洞'
                 follow = track.follow_portal(frame)
@@ -654,7 +706,7 @@ def door_action(frame, task, *, verified_prompt=False, track=None):
     # 同类双门按距中线、横坐标稳定排序，锁定后不随 OCR 返回顺序切换。
     if choice is None:
         if (track is not None and track.compensate and not track.prompt_missing
-                and not track.block_search):
+                and not track.block_search and getattr(track, 'allow_curtain', True)):
             resumed = track.resume_threshold(frame, task)
             if resumed is not None:
                 return resumed
@@ -741,7 +793,7 @@ def _in_doorway_threshold(frame):
         active = row_widths[row_widths > 0]
         if len(active) >= 180 and int(left_edge.sum()) >= 900:
             import numpy as np
-            if float(np.median(active)) <= 45.0:
+            if 10.0 <= float(np.median(active)) <= 45.0:
                 lb = bi[0:500, 430:600][left_edge]
                 lg = gi[0:500, 430:600][left_edge]
                 lr = ri[0:500, 430:600][left_edge]
@@ -751,9 +803,105 @@ def _in_doorway_threshold(frame):
                 if (float((lg - lb).mean()) >= float((lr - lg).mean())
                         and float((lp < 75).mean()) >= 0.70 and float((rp < 75).mean()) >= 0.70
                         and float(lp.mean()) < 65.0 and float(rp.mean()) < 65.0
-                        and 35.0 <= float(inter.mean()) <= 120.0):
+                        and 35.0 <= float(inter.mean()) <= 120.0
+                        and float(inter.mean()) >= max(float(lp.mean()), float(rp.mean())) + 12.0):
                     return (720, 920, 420)
-    return None
+    return _open_doorway_corridor(frame) or _close_golden_threshold(frame)
+
+
+def _close_golden_threshold(frame):
+    """贴近大幅敞开门洞时，动态定位底部强金雾及两侧暗木框（覆盖 600px+ 贴脸宽度及任意横向偏移）。"""
+    import cv2
+    import numpy as np
+    if frame is None or getattr(frame, 'shape', ())[:2] != (1080, 1920):
+        return None
+    b, g, r = cv2.split(frame[760:1080, 320:1560, :3])
+    gold = ((r > 135) & (g > 100) & (cv2.subtract(r, b) > 38) & (cv2.subtract(g, b) > 15)).astype('uint8')
+    strong = ((cv2.subtract(r, b) > 75) & (gold > 0)).astype('uint8')
+    joined = cv2.morphologyEx(strong, cv2.MORPH_CLOSE, np.ones((7, 71), np.uint8))
+    found = []
+    for u, v, w, h, _ in cv2.connectedComponentsWithStats(joined)[2][1:]:
+        u, v, w, h = map(int, (u, v, w, h))
+        if not (240 <= w <= 760 and 60 <= h <= 280 and w >= 1.5 * h):
+            continue
+        raw_s = strong[v:v + h, u:u + w] > 0
+        if int(raw_s.sum()) < 15000:
+            continue
+        pb = b[v:v + h, u:u + w][raw_s].astype(np.int16)
+        pg = g[v:v + h, u:u + w][raw_s].astype(np.int16)
+        pr = r[v:v + h, u:u + w][raw_s].astype(np.int16)
+        if float((pg - pb).mean()) < float((pr - pg).mean()):
+            continue
+        x1, x2 = 320 + u, 320 + u + w
+        lp = frame[250:700, max(0, x1 - 120):max(1, x1 - 10), 1]
+        rp = frame[250:700, min(1919, x2 + 10):min(1920, x2 + 120), 1]
+        if lp.size < 2000 or rp.size < 2000:
+            continue
+        if float((lp < 75).mean()) < 0.60 or float((rp < 75).mean()) < 0.60:
+            continue
+        mid = frame[200:700, x1 + 40:x2 - 40, 1]
+        if mid.size < 2000 or float(mid.mean()) < 55.0:
+            continue
+        found.append(((x1 + x2) // 2, max(650, 760 + v), max(210, min(420, w))))
+    return found[0] if len(found) == 1 else None
+
+
+def _open_doorway_corridor(frame):
+    """贴近已敞开的单扇木门时，门楣偏暗且门内走廊呈低饱和冷色，改由两侧暗暖木门框与内沿金雾交叉定位。"""
+    import cv2
+    import numpy as np
+    if frame is None or getattr(frame, 'shape', ())[:2] != (1080, 1920):
+        return None
+    b, g, r = cv2.split(frame[:, :, :3].astype(np.int16))
+    cool = (r - b <= 22) & (g >= 25) & (g <= 140)
+    col_frac = cool[150:500, 320:1600].mean(axis=0)
+    runs = []
+    start = None
+    for i, v in enumerate(col_frac):
+        if v >= 0.55 and start is None:
+            start = i
+        elif v < 0.55 and start is not None:
+            w = i - start
+            if 140 <= w <= 460:
+                runs.append((320 + start, 320 + i, w))
+            start = None
+    if start is not None:
+        w = len(col_frac) - start
+        if 140 <= w <= 460:
+            runs.append((320 + start, 320 + len(col_frac), w))
+    if not runs:
+        return None
+    warm = (r > 95) & (g > 68) & (r - b > 32) & (g - b > 14) & ((g - b) >= (r - g) * 0.75)
+    gold = (r > 135) & (g > 100) & (r - b > 38) & (g - b > 15)
+    found = []
+    for lx, rx, w in runs:
+        lp = g[150:600, max(0, lx - 120):max(1, lx - 15)]
+        rp = g[150:600, min(1919, rx + 5):min(1920, rx + 55)]
+        if lp.size < 2000 or rp.size < 2000:
+            continue
+        if (float((lp < 75).mean()) < 0.80 or float((rp < 75).mean()) < 0.80
+                or float(lp.mean()) >= 55.0 or float(rp.mean()) >= 55.0):
+            continue
+        lp_rb = float((r - b)[150:600, max(0, lx - 120):max(1, lx - 15)].mean())
+        rp_rb = float((r - b)[150:600, min(1919, rx + 5):min(1920, rx + 55)].mean())
+        if lp_rb < 22.0 or rp_rb < 22.0:
+            continue
+        inter_g = float(g[150:500, lx + 10:rx - 10].mean())
+        inter_rb = float((r - b)[150:500, lx + 10:rx - 10].mean())
+        if not (30.0 <= inter_g <= 110.0) or inter_rb > 15.0:
+            continue
+        if lp_rb - inter_rb < 15.0 or rp_rb - inter_rb < 15.0:
+            continue
+        if float(g[0:80, lx + 10:rx - 10].mean()) >= 60.0:
+            continue
+        lw = int(warm[80:680, max(0, lx - 30):lx + 45].sum())
+        rw = int(warm[80:680, max(0, rx - 45):min(1920, rx + 30)].sum())
+        lg = int(gold[80:680, max(0, lx - 30):lx + 45].sum())
+        rg = int(gold[80:680, max(0, rx - 45):min(1920, rx + 30)].sum())
+        if lw < 250 or rw < 250 or lg + rg < 150:
+            continue
+        found.append(((lx + rx) // 2, 650, max(210, min(420, w + 20))))
+    return found[0] if len(found) == 1 else None
 
 
 def _floor_portals(frame):
@@ -765,13 +913,15 @@ def _floor_portals(frame):
     joined = cv2.morphologyEx(gold,cv2.MORPH_CLOSE,np.ones((5,91),np.uint8))
     for u,v,w,h,n in cv2.connectedComponentsWithStats(joined)[2][1:]:
         u,v,w,h,n = map(int,(u,v,w,h,n))
-        if not (125 <= w <= 395 and 35 <= h <= 155 and w >= 1.65*h and n>=4200):
+        if not (125 <= w <= 560 and 35 <= h <= 225 and w >= 1.65*h and n>=4200):
             continue
         x,y = 320+u+w//2,420+v
         raw = gold[v:v+h,u:u+w]
-        # 棋盘地砖也有暖色反光，必须有成片饱和金光才能作为独立门槛。
+        # 棋盘地砖/赌场木地板也有暖色反光，必须有成片高饱和金光才能作为独立门槛。
         strong = (cv2.subtract(r[v:v+h,u:u+w],b[v:v+h,u:u+w]) > 75) & (raw>0)
-        if strong.sum() < 850:
+        if strong.sum() < 850 or raw.sum() < 2800:
+            continue
+        if strong.sum() / (w * h) < 0.12 or strong.sum() / raw.sum() < 0.30:
             continue
         pb = b[v:v+h,u:u+w][strong].astype(np.int16)
         pg = g[v:v+h,u:u+w][strong].astype(np.int16)
@@ -843,9 +993,13 @@ def _open_double_doorways(frame):
         cr = r[ly:ly + h, lx:lx + w][comp_w]
         if float((cg - cb).mean()) < float((cr - cg).mean()):
             continue
-        if ly >= 40:
-            above = g[ly - 35:ly - 5, lx + 15:lx + w - 15]
+        if ly >= 10:
+            above = g[max(0, ly - 35):ly - 5, lx + 15:lx + w - 15]
             if above.size and float(above.mean()) >= 65.0:
+                continue
+        else:
+            top_glow = g[ly:min(40, ly + h), lx + 15:lx + w - 15]
+            if top_glow.size and float(top_glow.mean()) >= 120.0:
                 continue
         lj_slice = warm[ly:min(550, ly + 350), max(0, lx - 25):lx + 55]
         rj_slice = warm[ly:min(550, ly + 350), max(0, lx + w - 55):min(1920, lx + w + 25)]
@@ -1016,7 +1170,18 @@ def _threshold_openings(frame, *, floor_only=False):
     for cand in _open_double_doorways(frame):
         if all(abs(cand[0] - p[0]) > 70 for p in found):
             found.append(cand)
-    yield from found
+    # 同一扇门可能由多条金边+光雾碎片组合出高度重叠的候选区间；按宽度降序去重合并，保留独立异位门以维持歧义拒绝。
+    merged = []
+    for cand in sorted(found, key=lambda p: p[2], reverse=True):
+        cx, y, w = cand
+        l1, r1 = cx - w // 2, cx + w // 2
+        if any(
+            abs(y - my) <= 60 and min(r1, mx + mw // 2) - max(l1, mx - mw // 2) >= min(w, mw) * 0.5
+            for mx, my, mw in merged
+        ):
+            continue
+        merged.append(cand)
+    yield from merged
 
 
 def portal_aim(portal, *, compensate=False):
@@ -1074,7 +1239,17 @@ def find_near_portal(frame, *, threshold=False):
             best = floors[0]
         for candidate in _threshold_openings(frame):
             if best is not None and abs(candidate[0]-best[0]) > 90:
-                return None
+                bx, by, bw = best
+                cx, cy, cw = candidate
+                same_wide = (
+                    by >= 610 and cy >= 610 and abs(by - cy) <= 90
+                    and min(bx + bw // 2, cx + cw // 2) - max(bx - bw // 2, cx - cw // 2) >= min(bw, cw) * 0.5
+                )
+                if not same_wide:
+                    return None
+                if cw > bw:
+                    best = candidate
+                continue
             if best is None or best[1] < 610 or candidate[2] > best[2]:
                 best = candidate
     return best
@@ -1120,8 +1295,9 @@ class DoorTrack:
     other_counts = (0, 0)
     door_stage = ""
 
-    def __init__(self, *, compensate=False):
+    def __init__(self, *, compensate=False, allow_curtain=True):
         self.compensate = compensate
+        self.allow_curtain = allow_curtain
         self.close_approach = False
         self.side_steps = 0
         self.stalls = 0
@@ -1282,7 +1458,7 @@ class DoorTrack:
             if monotonic() > self.portal_until:
                 return None
             if top >= 610:
-                openings = list(_threshold_openings(frame))
+                openings = [*_threshold_openings(frame), *_floor_portals(frame)]
                 if openings and max(p[0] for p in openings)-min(p[0] for p in openings) > 70:
                     self.reason = '门槛不唯一'
                     return None
@@ -1393,8 +1569,11 @@ class DoorTrack:
         aim = portal_aim(self.portal, compensate=self.compensate)
         offset = cx - aim
         if self.compensate:
-            # 门槛近似人物前进线在门平面的投影。留出死区，避免一步跨过中心后左右振荡。
-            margin = min(110 if top >= 610 else 70, max(35, round(width * .30)))
+            # 门槛近似人物前进线在门平面的投影。留出死区，避免在近门门洞与门楣之间来回切换振荡。
+            margin = min(
+                110 if top >= 610 else (95 if top < 330 else 70),
+                max(35, round(width * (.40 if top < 330 else .30))),
+            )
             if walking:
                 margin += 14
             if self.kind == '光幕' and not self.correct_stall:
@@ -1455,17 +1634,27 @@ class DoorTrack:
         in_doorway = False
         if not portal and self.kind and self.close_approach and self.compensate:
             portal = _lit_portal(frame,self.x)
-            if not portal and self.portal and (self.portal[1] >= 610 or self.portal[1] < 120):
+            if not portal and ((self.portal and (self.portal[1] >= 610 or self.portal[1] < 120))
+                               or (not self.portal and self.y < 120)):
                 portal = _in_doorway_threshold(frame)
                 in_doorway = portal is not None
         if not portal:
             self.reason = '近门不再可见'
             return None
         cx, cy, width = portal
-        limit = 260 if turning else (220 if in_doorway else 150)
+        same_threshold = bool(self.portal and 610 <= self.portal[1] < 900 and cy >= 610)
+        limit = 260 if turning else (220 if (in_doorway or same_threshold) else 150)
         if self.compensate and self.kind and abs(cx-self.x) > limit:
-            self.reason = '光幕偏离原锁定门'
-            return None
+            if (self.close_approach and ((not self.portal and self.y < 120)
+                                         or (self.portal and (self.portal[1] < 165 or self.portal[1] >= 900)))):
+                fallback = _in_doorway_threshold(frame)
+                if fallback is not None and abs(fallback[0] - self.x) <= (260 if turning else 220):
+                    portal = fallback
+                    cx, cy, width = portal
+                    in_doorway = True
+            if abs(cx - self.x) > (260 if turning else (220 if in_doorway else limit)):
+                self.reason = '光幕偏离原锁定门'
+                return None
         if self.compensate and not self.kind:
             self.reason = '没有原门锁定'
             return None

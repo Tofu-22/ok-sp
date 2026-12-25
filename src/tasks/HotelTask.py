@@ -3,7 +3,7 @@ from time import monotonic
 
 from src import task_settings
 from src.tasks.CombatTask import TIMEOUT, CombatTask
-from src.daily_flow.modules import combat, hotel_difficulty, hotel_roster, hotel_strategy, hotel_policy
+from src.daily_flow.modules import combat, hotel_difficulty, hotel_roster, hotel_special, hotel_strategy, hotel_policy
 from src.daily_flow.modules.hotel import run_hotel
 
 
@@ -25,6 +25,12 @@ class HotelTask(CombatTask):
         self.default_config[combat.HOTEL_DODGE] = True
         self.default_config[hotel_strategy.CFG_SMART_CARDS] = True
         self.default_config[combat.OPTIONAL['parry']] = True
+        self.default_config[hotel_special.CFG_CLAIM_REWARD] = False
+        self.default_config[hotel_special.CFG_REWARD_MODE] = hotel_special.REWARD_MODES[0]
+        self.config_type[hotel_special.CFG_REWARD_MODE] = {
+            'type': 'drop_down',
+            'options': list(hotel_special.REWARD_MODES),
+        }
         self.default_config['总超时（秒）'] = 1800
         self.config_type['总超时（秒）'] = {'min': 60, 'max': 5400}
         self._hotel_deadline = None
@@ -40,7 +46,7 @@ class HotelTask(CombatTask):
             [hotel_roster.CFG_LINEUP, hotel_roster.CFG_ELEMENT, hotel_roster.CFG_STYLE,
              hotel_roster.CFG_AUTO_REGISTER, hotel_strategy.CFG_SMART_CARDS, hotel_policy.TRACK,
              hotel_policy.WISHLIST, combat.ATTACK, combat.LOCK_ONCE, combat.OPTIONAL['parry'],
-             combat.HOTEL_DODGE, TIMEOUT],
+             combat.HOTEL_DODGE, hotel_special.CFG_CLAIM_REWARD, hotel_special.CFG_REWARD_MODE, TIMEOUT],
             descriptions={
                 **combat.DESCRIPTIONS,
                 hotel_difficulty.MODE: '按登记页已解锁的档位选择。',
@@ -51,6 +57,8 @@ class HotelTask(CombatTask):
                 hotel_policy.TRACK: '输出优先时按此流派匹配。',
                 hotel_policy.WISHLIST: '逗号分隔，优先于流派和通用策略。',
                 combat.HOTEL_DODGE: '核对战斗中的中央 Shift 和闪避提示。',
+                hotel_special.CFG_CLAIM_REWARD: '默认关闭；开启后在 12F 弹窗消耗精力领取一次，绝不点放弃。',
+                hotel_special.CFG_REWARD_MODE: '单倍消耗 60 精力，双倍消耗 120 精力；精力不足时安全关闭弹窗。',
             },
             tips={
                 **combat.TIPS, **moved,

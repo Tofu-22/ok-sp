@@ -32,6 +32,38 @@ def group_names(frame, task, kind):
     return canonical if len(set(canonical)) == 3 else None
 
 
+def _courtesy_halo_selected(frame, target_idx):
+    """礼宾卡选中态会在目标卡上方升起亮烟雾并在键帽外环发出强光；金色稀有卡未选中时两者均显著偏暗。"""
+    ring_scores = []
+    smoke_scores = []
+    for cx in NAME_X:
+        outer = frame[760:820, cx - 52:cx + 52, :3].astype('float32')
+        if outer.shape[:2] != (60, 104):
+            return False
+        # 剔除键帽本体 [774:804, cx-24:cx+24]，仅度量外溢选中光环。
+        mask_top = outer[:14].reshape(-1, 3)
+        mask_bot = outer[44:].reshape(-1, 3)
+        mask_l = outer[14:44, :28].reshape(-1, 3)
+        mask_r = outer[14:44, 76:].reshape(-1, 3)
+        ring = (
+            (mask_top.mean(axis=1) > 80).sum()
+            + (mask_bot.mean(axis=1) > 80).sum()
+            + (mask_l.mean(axis=1) > 80).sum()
+            + (mask_r.mean(axis=1) > 80).sum()
+        )
+        ring_total = len(mask_top) + len(mask_bot) + len(mask_l) + len(mask_r)
+        ring_scores.append(ring / ring_total)
+        smoke = frame[145:215, cx - 140:cx + 140, :3].astype('float32').mean(axis=2)
+        if smoke.size == 0:
+            return False
+        smoke_scores.append(float((smoke > 80).mean()))
+    other_ring = max(v for i, v in enumerate(ring_scores) if i != target_idx)
+    other_smoke = max(v for i, v in enumerate(smoke_scores) if i != target_idx)
+    return bool(ring_scores[target_idx] >= 0.12 and other_ring <= 0.05
+                and smoke_scores[target_idx] >= 0.40
+                and smoke_scores[target_idx] - other_smoke >= 0.25)
+
+
 def cards_action(frame, task, *, selected_x=None, pending_kind=None, team=None, preferred_tags=(), picked_tags=(), smart=None) -> tuple[str, tuple[int, int]] | None:
     """识别催化剂/礼宾卡三选一页。
 
@@ -116,6 +148,13 @@ def cards_action(frame, task, *, selected_x=None, pending_kind=None, team=None, 
         bright = [(edge > 179).sum() for edge in edges]
         conflict = bright
         dark_limit, lit_limit = 60, 180
+    # 蓝/紫礼宾卡选中时 min(R,G,B)>220 的白边很少，优先用外环光晕+顶部烟雾交叉核验，免疫金色稀有卡常驻金边。
+    if kind == '礼宾卡' and button == '确认':
+        if _courtesy_halo_selected(frame, target_idx):
+            return '确认' + kind, CHOICE_CONFIRM
+        # 若其他槽位已明确呈现唯一选中光环，不得退回白边逻辑误确认金色稀有卡。
+        if any(_courtesy_halo_selected(frame, i) for i in range(len(NAME_X)) if i != target_idx):
+            return None
     other_edges = [v for i, v in enumerate(conflict) if i // 2 != target_idx]
     if max(other_edges) > dark_limit:
         return None

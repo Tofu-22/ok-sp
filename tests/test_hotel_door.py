@@ -1042,6 +1042,18 @@ class HotelDoorTest(unittest.TestCase):
         self.assertEqual(track._portal_direction(walking=False), ('横移对准门洞', 'd'))
         self.assertGreater(track.portal_until, hotel_door.monotonic())
 
+    def test_close_top_lintel_portal_keeps_walking_without_whip(self):
+        # 复现 06:59:47-49 3/12 补给门：门洞 (768,610) 与门楣 (734,157,175)/(717,120,213) 切换时
+        # 轻微偏移不应触发 left_small 甩进左开门扇；明显偏移 (680,94,246) 仍温和微调。
+        track = hotel_door.DoorTrack(compensate=True)
+        track.kind = '补给门'
+        track.portal = (734, 157, 175)
+        self.assertEqual(track._portal_direction(walking=False), ('靠近补给门', 'w'))
+        track.portal = (717, 120, 213)
+        self.assertEqual(track._portal_direction(walking=False), ('靠近补给门', 'w'))
+        track.portal = (680, 94, 246)
+        self.assertEqual(track._portal_direction(walking=False), ('对准近门光幕', 'left_small'))
+
     def test_grappled_battle_door_requires_marker_and_gold_below(self):
         f = np.full((1080, 1920, 3), 25, dtype=np.uint8)
         f[105:130, 840:860] = (200, 200, 200)
@@ -1126,6 +1138,21 @@ class HotelDoorTest(unittest.TestCase):
         no_jamb = base.copy()
         no_jamb[130:330, 565:585] = 30
         self.assertEqual(list(hotel_door._open_double_doorways(no_jamb)), [])
+
+        # High arch below a bright skylight (ly=31 < 40) must be rejected; dark overhead stays valid.
+        high_dark = np.full((1080, 1920, 3), 30, dtype=np.uint8)
+        high_dark[31:60, 590:930] = gold
+        high_dark[31:260, 585:605] = gold
+        high_dark[60:340, 605:930] = 35
+        self.assertEqual(list(hotel_door._open_double_doorways(high_dark)), [(757, 650, 385)])
+
+        high_skylight = high_dark.copy()
+        high_skylight[0:26, 604:918] = (210, 225, 235)
+        self.assertEqual(list(hotel_door._open_double_doorways(high_skylight)), [])
+
+        touching_skylight = high_dark.copy()
+        touching_skylight[0:26, 604:918] = (140, 175, 200)
+        self.assertEqual(list(hotel_door._open_double_doorways(touching_skylight)), [])
 
         two_doors = base.copy()
         two_doors[105:130, 970:1135] = gold
@@ -1307,3 +1334,443 @@ class HotelDoorTest(unittest.TestCase):
         track2 = hotel_door.DoorTrack(compensate=True)
         self.assertIsNone(hotel_door.door_action(self.frame, self.task, verified_prompt=True, track=track2))
         self.assertEqual(track2.occluded_hint, 'a')
+
+    def test_open_single_leaf_doorway_cool_corridor_handoff(self):
+        def make_doorway(*, x1=586, x2=794, side_bgr=(18, 28, 55), inter_bgr=(50, 54, 56),
+                         top_bgr=(24, 30, 38), with_mist=True):
+            f = np.full((1080, 1920, 3), (40, 65, 98), dtype=np.uint8)
+            f[150:600, max(0, x1 - 160):x1] = side_bgr
+            f[150:600, x2:min(1920, x2 + 60)] = side_bgr
+            f[0:90, x1:x2] = top_bgr
+            f[150:560, x1:x2] = inter_bgr
+            if with_mist:
+                # 门框内沿金色流光
+                f[480:640, x1 - 6:x1 + 6] = (60, 165, 220)
+                f[520:660, x2 - 6:x2 + 6] = (70, 150, 200)
+                f[110:150, x2 - 40:x2 - 4] = (80, 120, 155)
+            return f
+
+        door = make_doorway()
+        self.assertEqual(hotel_door._in_doorway_threshold(door), (690, 650, 228))
+        # Negative: cool sides (not warm wooden frame/leaf)
+        self.assertIsNone(hotel_door._in_doorway_threshold(make_doorway(side_bgr=(40, 42, 45))))
+        # Negative: bright interior or bright lintel
+        self.assertIsNone(hotel_door._in_doorway_threshold(make_doorway(inter_bgr=(130, 132, 135))))
+        self.assertIsNone(hotel_door._in_doorway_threshold(make_doorway(top_bgr=(90, 95, 100))))
+        # Negative: missing golden/warm mist around inner edges
+        self.assertIsNone(hotel_door._in_doorway_threshold(make_doorway(with_mist=False)))
+        # Negative: two distinct candidate doorways
+        two = make_doorway(x1=420, x2=620)
+        two[150:600, 960:1120] = (18, 28, 55)
+        two[150:600, 1320:1380] = (18, 28, 55)
+        two[0:90, 1120:1320] = (24, 30, 38)
+        two[150:560, 1120:1320] = (50, 54, 56)
+        two[480:640, 1114:1126] = (60, 165, 220)
+        two[520:660, 1314:1326] = (70, 150, 200)
+        self.assertIsNone(hotel_door._in_doorway_threshold(two))
+
+        # Full handoff from close portal=(797, 610, 210) -> follow_portal & follow(walking=True)
+        track = hotel_door.DoorTrack(compensate=True)
+        track.kind = '战斗门'
+        track.close_approach = True
+        track.portal = (797, 610, 210)
+        track.portal_until = hotel_door.monotonic() + 2.5
+        track.x, track.y = 797, 610
+        with (patch.object(track, '_hud_matches', return_value=True),
+              patch.object(hotel_door, 'find_near_portal', return_value=None),
+              patch.object(hotel_door, '_lit_portal', return_value=None),
+              patch.object(hotel_door, '_threshold_openings', return_value=[])):
+            self.assertEqual(track.follow_portal(door), ('靠近战斗门', 'w'))
+            self.assertEqual(track.portal, (690, 650, 228))
+            self.assertEqual(track.follow(door, walking=True), ('靠近战斗门', 'w'))
+
+    def test_wide_floor_portal_and_walking_continuation(self):
+        # 复现 2/12 贴近宽敞双开门时门槛金雾宽度达到 ~486px（超过旧上限 395px）
+        f = np.full((1080, 1920, 3), 45, dtype=np.uint8)
+        f[805:950, 505:991] = (40, 165, 225)
+        f[958:1005, 460:1036] = 65
+        f[500:650, 688:808] = 55
+        f[655:805, 470:500] = 50
+        f[655:805, 996:1026] = 50
+        self.assertEqual(list(hotel_door._floor_portals(f)), [(748, 805, 486)])
+        self.assertEqual(hotel_door.find_near_portal(f, threshold=True), (748, 805, 486))
+
+        track = hotel_door.DoorTrack(compensate=True)
+        track.kind = '战斗门'
+        track.close_approach = True
+        track.portal = (880, 719, 329)
+        track.portal_until = hotel_door.monotonic() + 2.5
+        track.x, track.y = 880, 719
+        with (patch.object(track, '_hud_matches', return_value=True),
+              patch.object(hotel_door, '_threshold_openings', return_value=[])):
+            self.assertEqual(track.follow_portal(f), ('靠近战斗门', 'w'))
+            self.assertEqual(track.portal, (748, 805, 486))
+            # 持键 walking=True 也必须能继续命中 _floor_portals
+            self.assertEqual(track.follow(f, walking=True), ('靠近战斗门', 'w'))
+
+        # 从停机现场 resume_threshold 也能直接接管前进
+        fresh = hotel_door.DoorTrack(compensate=True)
+        with patch.object(fresh, '_hud_matches', return_value=True):
+            self.assertEqual(fresh.resume_threshold(f, self.task), ('靠近光幕', 'w'))
+            self.assertEqual(fresh.portal, (748, 805, 486))
+
+        # 过宽（>560px）亮地面仍应拒绝
+        too_wide = np.full((1080, 1920, 3), 45, dtype=np.uint8)
+        too_wide[805:950, 420:1040] = (40, 165, 225)
+        too_wide[958:1005, 375:1085] = 65
+        too_wide[500:650, 670:790] = 55
+        too_wide[655:805, 385:415] = 50
+        too_wide[655:805, 1045:1075] = 50
+        self.assertEqual(list(hotel_door._floor_portals(too_wide)), [])
+
+    def test_distant_boss_door_requires_crown_paired_lamps_and_threshold_bar(self):
+        f = np.full((1080, 1920, 3), 35, dtype=np.uint8)
+        x, y = 888, 242
+        # 首领冠徽（浅色 + 紫红中心）
+        f[y - 40:y - 22, x - 14:x + 14] = (205, 200, 215)
+        f[y - 35:y - 24, x - 8:x + 8] = (140, 110, 185)
+        # 门侧一对对称壁灯（距 204px，远小于近景 _lit_portal 要求的 440px）
+        f[y + 20:y + 36, x - 110:x - 94] = (150, 210, 245)
+        f[y + 22:y + 38, x + 94:x + 110] = (150, 210, 245)
+        # 门底同轴门槛金带
+        f[y + 143:y + 156, x - 31:x + 31] = (90, 165, 220)
+        self.assertTrue(hotel_door._boss_portal_under_label(f, x, y))
+        self.assertTrue(hotel_door._marker(f, x, y, '首领门'))
+        # 缺少门槛金带时拒绝
+        no_bar = f.copy()
+        no_bar[y + 143:y + 156, x - 31:x + 31] = 35
+        self.assertFalse(hotel_door._boss_portal_under_label(no_bar, x, y))
+        self.assertFalse(hotel_door._marker(no_bar, x, y, '首领门'))
+        # 缺少对称壁灯时拒绝
+        no_lamp = f.copy()
+        no_lamp[y + 22:y + 38, x + 94:x + 110] = 35
+        self.assertFalse(hotel_door._boss_portal_under_label(no_lamp, x, y))
+        # 偏离门轴时拒绝
+        self.assertFalse(hotel_door._boss_portal_under_label(f, x + 80, y))
+
+    def test_far_boss_door_accepts_narrow_threshold_bar_with_paired_lamps(self):
+        # 复现 11/12 远景首领门（37_room11_boss_label_flicker）：灯距 143px、门槛金带宽 21px
+        f = np.full((1080, 1920, 3), 35, dtype=np.uint8)
+        x, y = 1011, 253
+        f[y - 40:y - 22, x - 14:x + 14] = (205, 200, 215)
+        f[y - 35:y - 24, x - 8:x + 8] = (140, 110, 185)
+        f[y + 22:y + 33, x - 77:x - 64] = (150, 210, 245)
+        f[y + 26:y + 36, x + 66:x + 79] = (150, 210, 245)
+        f[y + 129:y + 135, x - 6:x + 15] = (90, 165, 220)
+        self.assertTrue(hotel_door._boss_portal_under_label(f, x, y))
+        self.assertTrue(hotel_door._marker(f, x, y, '首领门'))
+        # 过细金条 (<18px) 仍拒绝
+        thin = f.copy()
+        thin[y + 129:y + 135, x - 6:x + 15] = 35
+        thin[y + 129:y + 135, x - 2:x + 12] = (90, 165, 220)
+        self.assertFalse(hotel_door._boss_portal_under_label(thin, x, y))
+        # 缺少一侧壁灯仍拒绝
+        one_lamp = f.copy()
+        one_lamp[y + 26:y + 36, x + 66:x + 79] = 35
+        self.assertFalse(hotel_door._boss_portal_under_label(one_lamp, x, y))
+
+    def test_close_boss_door_scales_threshold_bar_band_with_lamp_span(self):
+        # 复现 11/12 走近首领门（38_room11_boss_close_silent）：灯距 380px、门槛金带位于 y+275..317
+        f = np.full((1080, 1920, 3), 35, dtype=np.uint8)
+        x, y = 850, 166
+        f[y - 40:y - 22, x - 14:x + 14] = (205, 200, 215)
+        f[y - 35:y - 24, x - 8:x + 8] = (140, 110, 185)
+        f[y + 5:y + 35, 636:671] = (150, 210, 245)
+        f[y + 33:y + 58, 1018:1048] = (150, 210, 245)
+        f[y + 275:y + 298, x - 14:x + 51] = (90, 165, 220)
+        self.assertTrue(hotel_door._boss_portal_under_label(f, x, y))
+        self.assertTrue(hotel_door._marker(f, x, y, '首领门'))
+        # 窄灯距（143px）不应匹配下方过远（y+275）的地板金条（防止误判精英门前蛋糕闪光）
+        far_lamps = np.full((1080, 1920, 3), 35, dtype=np.uint8)
+        far_lamps[y - 40:y - 22, x - 14:x + 14] = (205, 200, 215)
+        far_lamps[y - 35:y - 24, x - 8:x + 8] = (140, 110, 185)
+        far_lamps[y + 22:y + 33, x - 77:x - 64] = (150, 210, 245)
+        far_lamps[y + 26:y + 36, x + 66:x + 79] = (150, 210, 245)
+        far_lamps[y + 275:y + 298, x - 14:x + 51] = (90, 165, 220)
+        self.assertFalse(hotel_door._boss_portal_under_label(far_lamps, x, y))
+        # 复现 11/12 宽透视首领门（67_room11_boss_label_unverified）：span=409、两灯高差 34px（<=max(30, 0.11*409)=44）
+        angled = np.full((1080, 1920, 3), 35, dtype=np.uint8)
+        ax, ay = 930, 285
+        angled[ay - 40:ay - 22, ax - 14:ax + 14] = (205, 200, 215)
+        angled[ay - 35:ay - 24, ax - 8:ax + 8] = (140, 110, 185)
+        angled[320:348, 695:723] = (150, 210, 245)
+        angled[286:314, 1104:1132] = (150, 210, 245)
+        angled[585:612, 857:985] = (90, 165, 220)
+        self.assertTrue(hotel_door._boss_portal_under_label(angled, ax, ay))
+        self.assertTrue(hotel_door._marker(angled, ax, ay, '首领门'))
+        # 过度错位（dy=60 > 44）仍拒绝
+        too_tilted = angled.copy()
+        too_tilted[320:348, 695:723] = 35
+        too_tilted[346:374, 695:723] = (150, 210, 245)
+        self.assertFalse(hotel_door._boss_portal_under_label(too_tilted, ax, ay))
+
+    def test_lit_portal_allows_angled_close_wall_sconces(self):
+        # 复现 11/12 贴近首领门时斜视角下两侧壁灯高差 58px（>42px，<=68px）
+        f = np.full((1080, 1920, 3), 40, dtype=np.uint8)
+        f[105:153, 345:414] = (140, 200, 240)
+        f[47:108, 1034:1096] = (140, 200, 240)
+        f[120:360, 320:460] = (90, 150, 210)
+        f[120:360, 1000:1140] = (90, 150, 210)
+        f[500:640, 650:800] = (90, 150, 210)
+        self.assertEqual(hotel_door._lit_portal(f, 745), (722, 94, 229))
+        # 超出 68px 高差仍应拒绝
+        f_bad = f.copy()
+        f_bad[47:108, 1034:1096] = 40
+        f_bad[10:60, 1034:1096] = (140, 200, 240)
+        self.assertIsNone(hotel_door._lit_portal(f_bad, 745))
+
+    def test_close_golden_threshold_handles_nose_to_door_shifted_opening(self):
+        # 复现 4/12 贴脸宽金雾门槛（右偏至 571..1156，宽度 ~585px，明亮内厅）
+        f = np.full((1080, 1920, 3), 40, dtype=np.uint8)
+        f[200:700, 571:1156] = 95
+        f[861:1006, 571:1156] = (45, 175, 230)
+        self.assertEqual(hotel_door._close_golden_threshold(f), (863, 861, 420))
+        self.assertEqual(hotel_door._in_doorway_threshold(f), (863, 861, 420))
+        # 亮侧墙拒绝
+        bright_side = f.copy()
+        bright_side[250:700, 1166:1276] = 120
+        self.assertIsNone(hotel_door._close_golden_threshold(bright_side))
+        # 偏暖橙肤色（r-g > g-b）拒绝
+        skin = f.copy()
+        skin[861:1006, 571:1156] = (45, 115, 230)
+        self.assertIsNone(hotel_door._close_golden_threshold(skin))
+        # 暗墙（门槛上方非门洞）拒绝
+        dark_mid = f.copy()
+        dark_mid[200:700, 571:1156] = 35
+        self.assertIsNone(hotel_door._close_golden_threshold(dark_mid))
+
+    def test_close_approach_allows_slight_parallax_between_top_label_and_portal(self):
+        # 复现 8/12 近门斜视角下顶边门标「战斗」x=755 与门槛中心 x=843 偏差 88px（>80px，<=130px）
+        self.tracking_hud()
+        track = hotel_door.DoorTrack(compensate=True)
+        track.kind = '战斗门'
+        track.close_approach = True
+        track.portal = (843, 630, 170)
+        track.x, track.y = 843, 630
+        top_word = SimpleNamespace(name='战斗', x=755 - 320 - 20, y=30 - 18, width=40, height=24)
+        self.task.ocr.side_effect = lambda frame, **kw: [top_word] if frame.shape[:2] == (165, 1560) else []
+        with (patch.object(hotel_door, '_marker', return_value=True),
+              patch.object(track, 'follow_portal', return_value=('横移对准门洞', 'd')) as fp):
+            action = hotel_door.door_action(self.frame, self.task, verified_prompt=True, track=track)
+        self.assertEqual(action, ('横移对准门洞', 'd'))
+        self.assertEqual(track.door_stage, '同轴门标复核门洞')
+        fp.assert_called_once()
+        # 偏差过大（>130px）仍拒绝
+        far_word = SimpleNamespace(name='战斗', x=680 - 320 - 20, y=30 - 18, width=40, height=24)
+        self.task.ocr.side_effect = lambda frame, **kw: [far_word] if frame.shape[:2] == (165, 1560) else []
+        with (patch.object(hotel_door, '_marker', return_value=True),
+              patch.object(track, 'follow_portal', return_value=('横移对准门洞', 'd')) as fp2):
+            self.assertIsNone(hotel_door.door_action(self.frame, self.task, verified_prompt=True, track=track))
+            fp2.assert_not_called()
+
+    def test_allow_curtain_false_skips_resume_threshold(self):
+        self.tracking_hud()
+        track = hotel_door.DoorTrack(compensate=True, allow_curtain=False)
+        with patch.object(track, 'resume_threshold', return_value=('靠近光幕', 'w')) as rt:
+            self.assertIsNone(hotel_door.door_action(self.frame, self.task, verified_prompt=True, track=track))
+            rt.assert_not_called()
+
+    def test_supply_marker_accepts_open_double_door_with_lit_interior(self):
+        # 复现 9/12 近景敞开补给商店双开门（48_room9_supply_door_icon / 29）：门内暖色地毯使暗芯比例≈0.57
+        f = np.full((1080, 1920, 3), 40, dtype=np.uint8)
+        x, y = 842, 99
+        f[y - 34:y - 10, x - 13:x + 13] = (200, 165, 115)
+        f[y - 34:y - 24, x - 13:x + 13] = (210, 210, 210)
+        # 门槛金带（w=224, h=37, v=464 in y+35:965 -> y_abs=598..635）
+        f[598:635, x - 112:x + 112] = (70, 155, 220)
+        # 门内下半部亮色地毯/餐桌（约 42% 行 >=90 -> dark≈0.57，仍在 >0.50 内）
+        f[500:593, x - 112:x + 112] = 120
+        self.assertTrue(hotel_door._supply_marker(f, x, y))
+        self.assertTrue(hotel_door._marker(f, x, y, '补给门'))
+        # 门内过亮（dark≈0.45 <=0.50）仍拒绝
+        bright = f.copy()
+        bright[472:593, x - 112:x + 112] = 120
+        self.assertFalse(hotel_door._supply_marker(bright, x, y))
+        # 门槛下方非暗边（below=0.0 <=0.55）仍拒绝
+        bright_floor = f.copy()
+        bright_floor[640:655, x - 112:x + 112] = 130
+        self.assertFalse(hotel_door._supply_marker(bright_floor, x, y))
+        # 复现 3/12 斜视角左开木门遮挡左缘光雾（75_room3_supply_pause）：w=95, off=34px (<=0.45*95=42.75)
+        angled = np.full((1080, 1920, 3), 40, dtype=np.uint8)
+        ax, ay = 749, 156
+        angled[ay - 34:ay - 10, ax - 13:ax + 13] = (200, 165, 115)
+        angled[ay - 34:ay - 24, ax - 13:ax + 13] = (210, 210, 210)
+        angled[497:518, ax - 13:ax + 82] = (70, 155, 220)
+        self.assertTrue(hotel_door._supply_marker(angled, ax, ay))
+        # 偏离过远（off=55px > 42.75）仍拒绝
+        too_far = np.full((1080, 1920, 3), 40, dtype=np.uint8)
+        too_far[ay - 34:ay - 10, ax - 13:ax + 13] = (200, 165, 115)
+        too_far[ay - 34:ay - 24, ax - 13:ax + 13] = (210, 210, 210)
+        too_far[497:518, ax + 8:ax + 103] = (70, 155, 220)
+        self.assertFalse(hotel_door._supply_marker(too_far, ax, ay))
+
+    def test_follow_portal_falls_back_to_in_doorway_threshold_when_portal_unset(self):
+        # 复现 10/12 近门贴近战斗门（49_room10_battle_door_lost）：portal=None 但 y=114<120 且 close_approach=True
+        track = hotel_door.DoorTrack(compensate=True)
+        track.kind = '战斗门'
+        track.close_approach = True
+        track.portal = None
+        track.x, track.y = 844, 114
+        with (patch.object(hotel_door, 'find_near_portal', return_value=None),
+              patch.object(hotel_door, '_lit_portal', return_value=None),
+              patch.object(hotel_door, '_in_doorway_threshold', return_value=(720, 920, 420))):
+            self.assertEqual(track.follow_portal(self.frame), ('靠近战斗门', 'w'))
+        # 门标仍高于中景（y=200>=120）时不触发近门兜底
+        track2 = hotel_door.DoorTrack(compensate=True)
+        track2.kind = '战斗门'
+        track2.close_approach = True
+        track2.portal = None
+        track2.x, track2.y = 844, 200
+        with (patch.object(hotel_door, 'find_near_portal', return_value=None),
+              patch.object(hotel_door, '_lit_portal', return_value=None),
+              patch.object(hotel_door, '_in_doorway_threshold', return_value=(720, 920, 420)) as idt):
+            self.assertIsNone(track2.follow_portal(self.frame))
+            idt.assert_not_called()
+        # 偏差 >220px 仍拒绝
+        track3 = hotel_door.DoorTrack(compensate=True)
+        track3.kind = '战斗门'
+        track3.close_approach = True
+        track3.portal = None
+        track3.x, track3.y = 1050, 114
+        with (patch.object(hotel_door, 'find_near_portal', return_value=None),
+              patch.object(hotel_door, '_lit_portal', return_value=None),
+              patch.object(hotel_door, '_in_doorway_threshold', return_value=(720, 920, 420))):
+            self.assertIsNone(track3.follow_portal(self.frame))
+
+        # 复现 11/12 首领门内 (95_room11_boss_portal_offset)：左侧门槛碎片 (519,672) 偏离锁定门 x=794 时，
+        # 回退 _in_doorway_threshold (720,920,420)；第 2 帧在 (720,920,420) 也不得被 201px 外的左侧碎片拽走。
+        boss_track = hotel_door.DoorTrack(compensate=True)
+        boss_track.kind = '首领门'
+        boss_track.close_approach = True
+        boss_track.portal = (794, 138, 210)
+        boss_track.x, boss_track.y = 794, 138
+        with (patch.object(boss_track, '_hud_matches', return_value=True),
+              patch.object(hotel_door, 'find_near_portal', return_value=(519, 672, 220)),
+              patch.object(hotel_door, '_in_doorway_threshold', return_value=(720, 920, 420))):
+            self.assertEqual(boss_track.follow_portal(self.frame), ('靠近首领门', 'w'))
+            self.assertEqual(boss_track.portal, (720, 920, 420))
+            self.assertEqual(boss_track.follow_portal(self.frame), ('靠近首领门', 'w'))
+            self.assertEqual(boss_track.portal, (720, 920, 420))
+        # 无门槛回退或回退中心 >220px 时仍拒绝
+        bad_track = hotel_door.DoorTrack(compensate=True)
+        bad_track.kind = '首领门'
+        bad_track.close_approach = True
+        bad_track.portal = (794, 138, 210)
+        bad_track.x, bad_track.y = 794, 138
+        with (patch.object(hotel_door, 'find_near_portal', return_value=(519, 672, 220)),
+              patch.object(hotel_door, '_in_doorway_threshold', return_value=(400, 920, 420))):
+            self.assertIsNone(bad_track.follow_portal(self.frame))
+            self.assertEqual(bad_track.reason, '光幕偏离原锁定门')
+
+    def test_opening_under_label_accepts_far_ballroom_event_door(self):
+        # 复现 2/12 远景大厅随机事件门（52_finale2_room2_door_unverified）：门楣位于门标下方 171px（>160px，<=185px）
+        with patch.object(hotel_door, '_gold_openings', return_value=[(1279, 557, 92)]):
+            self.assertTrue(hotel_door._opening_under_label(self.frame, 1282, 386))
+            self.assertTrue(hotel_door._marker(self.frame, 1282, 386, '事件门'))
+        # 过远（dy=210 >185）仍拒绝
+        with patch.object(hotel_door, '_gold_openings', return_value=[(1279, 596, 92)]):
+            self.assertFalse(hotel_door._opening_under_label(self.frame, 1282, 386))
+
+    def test_curtain_under_label_accepts_centered_event_door_threshold(self):
+        # 复现 2/12 中景随机事件门（53_room2_event_door_closer / 52）：
+        # 外侧浅灰石柱排除红毯分支，专测 lines 分支：同轴厚金门槛、暗芯 >0.85、三段金纹含中段亮芯 (>=0.015)
+        f = np.full((1080, 1920, 3), 85, dtype=np.uint8)
+        x, y = 906, 375
+        bar_y = y + 18 + 168
+        f[bar_y - 155:bar_y, x - 42:x + 43] = 35
+        f[bar_y:bar_y + 10, x - 42:x + 43] = (70, 155, 220)
+        # 上/中/下三段少量金纹（上/下段 ≈0.005，中段 ≈0.028）
+        f[bar_y - 140:bar_y - 135, x - 2:x + 3] = (70, 155, 220)
+        f[bar_y - 82:bar_y - 68, x - 4:x + 5] = (70, 155, 220)
+        f[bar_y - 24:bar_y - 19, x - 2:x + 3] = (70, 155, 220)
+        self.assertTrue(hotel_door._curtain_under_label(f, x, y))
+        self.assertTrue(hotel_door._marker(f, x, y, '事件门'))
+        # 偏离门轴 (>15px) 时拒绝
+        self.assertFalse(hotel_door._curtain_under_label(f, x + 22, y))
+        # 缺少中段亮芯时拒绝
+        no_mid = f.copy()
+        no_mid[bar_y - 82:bar_y - 68, x - 4:x + 5] = 35
+        self.assertFalse(hotel_door._curtain_under_label(no_mid, x, y))
+        # 门内不够暗时拒绝
+        lit = f.copy()
+        lit[bar_y - 145:bar_y - 10, x - 42:x + 43] = np.where(
+            lit[bar_y - 145:bar_y - 10, x - 42:x + 43] == 35, 110, lit[bar_y - 145:bar_y - 10, x - 42:x + 43]
+        )
+        self.assertFalse(hotel_door._curtain_under_label(lit, x, y))
+
+    def test_casino_floor_and_thin_trim_rejected_by_floor_portals_and_in_doorway(self):
+        # 复现 9/12 赌场大厅误判（60_room9_floor_curtain_reflection）：
+        # (1) 细拱线（中位宽度 5px）+ 低对比墙面不得触发 _in_doorway_threshold 左框分支
+        thin = np.full((1080, 1920, 3), 32, dtype=np.uint8)
+        thin[0:300, 500:505] = (55, 115, 165)
+        thin[100:500, 540:780] = 36
+        self.assertIsNone(hotel_door._in_doorway_threshold(thin))
+        # 足够宽但与两侧暗板无亮度对比的墙面同样拒绝
+        low_contrast = np.full((1080, 1920, 3), 32, dtype=np.uint8)
+        low_contrast[0:300, 500:520] = (55, 115, 165)
+        low_contrast[100:500, 540:780] = 36
+        self.assertIsNone(hotel_door._in_doorway_threshold(low_contrast))
+        # (2) 弱饱和暖色赌场木地板（strong/raw ≈ 0.10, strong_fill ≈ 0.05）不得触发 _floor_portals
+        casino = np.full((1080, 1920, 3), 40, dtype=np.uint8)
+        casino[471:548, 422:912] = (90, 125, 145)   # 弱暖色木地板 (r-b=55 <= 75)
+        casino[471:501, 422:487] = (45, 155, 195)   # 仅局部强金光 (strong=1950, fill=0.05, ratio=0.05)
+        self.assertEqual(list(hotel_door._floor_portals(casino)), [])
+
+    def test_wide_close_portal_keeps_height_204_and_ignores_overlapping_subfragment(self):
+        # 复现 10/12 贴近宽门洞（61_room10_wide_portal_drift）：h=204、强金雾占比 0.29
+        f = np.full((1080, 1920, 3), 40, dtype=np.uint8)
+        f[728:932, 320:828] = (40, 165, 225)
+        f[760:860, 480:660] = 40  # 人物剪影遮断中间，留足 >0.29 强金雾
+        self.assertEqual(list(hotel_door._floor_portals(f)), [(574, 728, 508)])
+        # 若 _threshold_openings 同时检出同门右侧碎片 (731, 782, 210)，不得当作第二扇门返回 None
+        with (patch.object(hotel_door, '_portal', return_value=None),
+              patch.object(hotel_door, '_gold_openings', return_value=[]),
+              patch.object(hotel_door, '_floor_portals', return_value=[(574, 728, 508)]),
+              patch.object(hotel_door, '_threshold_openings', return_value=[(731, 782, 210)])):
+            self.assertEqual(hotel_door.find_near_portal(f, threshold=True), (574, 728, 508))
+        # 非重叠的第二扇门仍须拒绝
+        with (patch.object(hotel_door, '_portal', return_value=None),
+              patch.object(hotel_door, '_gold_openings', return_value=[]),
+              patch.object(hotel_door, '_floor_portals', return_value=[(574, 728, 508)]),
+              patch.object(hotel_door, '_threshold_openings', return_value=[(1150, 782, 210)])):
+            self.assertIsNone(hotel_door.find_near_portal(f, threshold=True))
+
+    def test_room_prompt_ignores_door_label_just_below_prompt_line(self):
+        # 复现 9/12 扫视时「补给商店」紧贴「选择一扇门进入下一房间」下方
+        self.words[(20, 280, 510, 335)] = ('选择一扇门进入下一房间', '补给商店')
+        self.words[(65, 284, 340, 332)] = ('选择一扇门进入下一房间', '补给商店')
+        self.words[(65, 284, 340, 322)] = ('选择一扇门进入下一房间',)
+        self.assertTrue(hotel_door.room_prompt(self.frame, self.task, progress=(9, 12)))
+        self.assertFalse(hotel_door.room_prompt(self.frame, self.task, progress=(12, 12)))
+
+    def test_room_prompt_ignores_trailing_grapple_f_right_of_line(self):
+        # 复现 1/12 浮动 [F] 钩索贴在「房间」右侧（72_room1_post_concierge_stop）
+        self.words[(20, 280, 510, 335)] = ('选择一扇门进入下一房间F',)
+        self.words[(65, 284, 340, 332)] = ('选择一扇门进入下一房间F',)
+        self.words[(65, 284, 340, 322)] = ('选择一扇门进入下一房间F',)
+        self.words[(65, 284, 304, 322)] = ('选择一扇门进入下一房间',)
+        self.assertTrue(hotel_door.room_prompt(self.frame, self.task, progress=(1, 12)))
+        self.assertFalse(hotel_door.room_prompt(self.frame, self.task, progress=(12, 12)))
+        # 非 F 尾缀不触发右收窄
+        self.words[(65, 284, 340, 322)] = ('选择一扇门进入下一房间X',)
+        self.assertFalse(hotel_door.room_prompt(self.frame, self.task, progress=(1, 12)))
+
+    def test_overlapping_threshold_openings_merge_while_distinct_doors_stay_ambiguous(self):
+        # 复现 5/12 贴近金门时 _threshold_openings 产出 4 个高度重叠候选，合并后取最宽唯一门洞
+        f = np.full((1080, 1920, 3), 30, dtype=np.uint8)
+        track = hotel_door.DoorTrack(compensate=True)
+        track.kind = '战斗门'
+        track.close_approach = True
+        track.portal = (852, 610, 210)
+        track.x, track.y = 852, 610
+        overlapped = [(831, 702, 316), (852, 702, 201), (697, 702, 426), (718, 702, 384)]
+        with (patch.object(track, '_hud_matches', return_value=True),
+              patch.object(hotel_door, 'find_near_portal', return_value=(697, 702, 426))):
+            self.assertEqual(track.follow_portal(f), ('靠近战斗门', 'w'))
+            self.assertEqual(track.portal, (697, 702, 426))
+        # 验证独立异位双门（无重叠）不会误合并
+        with (patch.object(hotel_door, '_threshold_openings', return_value=[(500, 702, 220), (1100, 702, 220)]),
+              patch.object(hotel_door, '_floor_portals', return_value=[]),
+              patch.object(hotel_door, '_gold_openings', return_value=[]),
+              patch.object(hotel_door, '_portal', return_value=None)):
+            self.assertIsNone(hotel_door.find_near_portal(f, threshold=True))

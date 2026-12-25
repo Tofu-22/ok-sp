@@ -29,8 +29,11 @@ def stop_reason(frame, task) -> str | None:
         return None
 
     modal = _read(frame, task, *MODAL_TITLE)
-    if reason := MODALS.get(''.join(modal)):
-        return reason
+    modal_text = ''.join(modal)
+    if reason := MODALS.get(modal_text):
+        # 房内世界标签「住宿激励」可能飘过 MODAL_TITLE 区域，须同步核对弹窗副标题。
+        if modal_text != '住宿激励' or '消耗精力获得住宿激励' in ''.join(_read(frame, task, *REWARD_SUBTITLE_BOX)):
+            return reason
     if ''.join(_read(frame, task, *BATTLE_TITLE)) == '战斗失败':
         return '旅馆战斗失败，未终止结算或重新挑战'
     if ''.join(_read(frame, task, *SUMMARY_TITLE)) == '住宿中止':
@@ -79,8 +82,12 @@ def summary_exit(frame, task, room=None):
 
 
 def checkout_prompt(frame, task):
-    return (getattr(frame, 'shape', ())[:2] == (1080,1920)
-            and ''.join(_read(frame,task,72,287,365,328)) == '交互后结算本局')
+    if getattr(frame, 'shape', ())[:2] != (1080, 1920):
+        return False
+    text = ''.join(_read(frame, task, 72, 287, 365, 328))
+    return text == '交互后结算本局' or (
+        text.startswith('交互后结算本局') and all(ch in '住宿激励退房离店' for ch in text[7:])
+    )
 
 
 def checkout_marker(frame):
@@ -93,15 +100,84 @@ def checkout_marker(frame):
     candidates = []
     for x,y,w,h,n in cv2.connectedComponentsWithStats(connected)[2][1:]:
         x,y,w,h,n = map(int,(x,y,w,h,n))
-        if not (30<=w<=420 and 1.45*w<=h<=3.5*w and n>=1750):
+        if not (26<=w<=420 and 1.45*w<=h<=5.5*w and n>=1750):
             continue
         # 门扇打开后人物会遮住下半部分；顶部拱形和贯通的侧框仍可见。
         body = connected[y:y+h,x:x+w]
         opened = (w>=130 and body[:h//4].mean()>.38
                   and max(body[:,:w//5].any(1).mean(),body[:,-w//5:].any(1).mean())>.8)
-        if n>=w*h*.48 or opened:
+        # 侧视角/远距离下退房蓝门呈窄竖光柱（旁侧住宿激励悬浮体拉宽外接框，或高宽比可达 ~4.2）。
+        pillar = (w>=26 and body.any(axis=1).mean()>=.85 and body.mean(axis=0).max()>=.75)
+        # 蓝柱飘到左侧 HUD 后方时，白色任务文字横穿柱身会拉低列覆盖率，须收紧在左侧高细柱。
+        hud_pillar = (x + 160 + w // 2 < 420 and 26 <= w <= 65 and h >= 3.0 * w
+                      and body.any(axis=1).mean() >= .95 and body.mean(axis=0).max() >= .50)
+        if n>=w*h*.48 or opened or pillar or hud_pillar:
             candidates.append((x+160+w//2,y+55,w))
     return candidates[0] if len(candidates)==1 else None
+
+
+CFG_CLAIM_REWARD = '领取住宿激励（消耗精力）'
+CFG_REWARD_MODE = '住宿激励倍数'
+REWARD_MODES = ('单倍', '双倍')
+REWARD_SINGLE_BTN = (968, 761)
+REWARD_DOUBLE_BTN = (1310, 761)
+REWARD_CLOSE_BTN = (1448, 290)
+REWARD_SINGLE_BOX = (818, 733, 1119, 789)
+REWARD_DOUBLE_BOX = (1158, 733, 1462, 789)
+REWARD_STAMINA_BOX = (1700, 28, 1890, 90)
+REWARD_SUBTITLE_BOX = (820, 520, 1100, 575)
+REWARD_CLAIM_SINGLE = ('领取住宿激励·单倍', REWARD_SINGLE_BTN)
+REWARD_CLAIM_DOUBLE = ('领取住宿激励·双倍', REWARD_DOUBLE_BTN)
+REWARD_CLOSE = ('关闭住宿激励', REWARD_CLOSE_BTN)
+
+
+def parse_stamina_balance(words) -> int | None:
+    """从右上角精力栏（如 '78/240'）读取当前可用精力数值。"""
+    import re
+    text = ''.join(words or ())
+    match = re.search(r'(\d{1,4})/(\d{2,4})', text)
+    if not match:
+        return None
+    cur, cap = int(match.group(1)), int(match.group(2))
+    return cur if 0 <= cur <= 9999 and 10 <= cap <= 9999 else None
+
+
+def reward_modal_action(frame, task):
+    """仅当用户显式开启「领取住宿激励（消耗精力）」时处理住宿激励弹窗；绝不点击「放弃」。"""
+    cfg = getattr(task, 'config', None) or {}
+    if cfg.get(CFG_CLAIM_REWARD, False) is not True:
+        return None
+    if getattr(frame, 'shape', ())[:2] != (1080, 1920):
+        return None
+    if ''.join(_read(frame, task, *MODAL_TITLE)) != '住宿激励':
+        return None
+    if '消耗精力获得住宿激励' not in ''.join(_read(frame, task, *REWARD_SUBTITLE_BOX)):
+        return None
+    stamina = parse_stamina_balance(_read(frame, task, *REWARD_STAMINA_BOX))
+    if stamina is None:
+        return None
+    mode = cfg.get(CFG_REWARD_MODE, REWARD_MODES[0])
+    if mode == REWARD_MODES[1]:
+        cost, box, label_kw, action = 120, REWARD_DOUBLE_BOX, '双倍领取', REWARD_CLAIM_DOUBLE
+    else:
+        cost, box, label_kw, action = 60, REWARD_SINGLE_BOX, '单倍领取', REWARD_CLAIM_SINGLE
+    if stamina < cost:
+        return REWARD_CLOSE
+    btn_text = ''.join(_read(frame, task, *box))
+    if label_kw not in btn_text or str(cost) not in btn_text:
+        return None
+    x1, y1, x2, y2 = box
+    patch = frame[y1:y2, x1:x2, :3]
+    if patch.size == 0:
+        return None
+    gold = (
+        (patch[:, :, 2] > 180)
+        & (patch[:, :, 1] > 165)
+        & (patch[:, :, 2].astype('int16') - patch[:, :, 0].astype('int16') > 35)
+    )
+    if float(gold.mean()) < 0.45:
+        return None
+    return action
 
 
 def checkout_offset(marker):
@@ -109,7 +185,7 @@ def checkout_offset(marker):
     return x - max(710, 960-round(width*1.05))
 
 
-def checkout_action(frame, task, *, tracked=False):
+def checkout_action(frame, task, *, tracked=False, want_reward=False):
     if not checkout_prompt(frame,task):
         return None
     label = ''.join(_read(frame,task,1050,537,1300,590))
@@ -118,6 +194,8 @@ def checkout_action(frame, task, *, tracked=False):
         if (key=='F' and label=='退房离店'
                 and ''.join(_read(frame,task,870,505,1310,610))=='F退房离店'):
             return '退房离店','f'
+        if want_reward and key == 'F' and '领取奖励' in label:
+            return '打开住宿激励', 'f'
         return None
     marker = checkout_marker(frame)
     if not marker:
@@ -127,11 +205,13 @@ def checkout_action(frame, task, *, tracked=False):
     if not tracked:
         title = ''.join(_read(frame,task,x-130,max(0,y-170),x+130,y))
         # 钩索会覆盖门名最后一个字。此处只允许靠近已核对的蓝门，
-        # 按 F 仍须在中央交互条完整读到「F退房离店」。
-        if '退房离店' not in title and title not in ('退房离F钩索','退房离钩索'):
+        # 按 F 仍须在中央交互条完整读到「F退房离店」（或开启领奖时的「F领取奖励」）。
+        allowed_titles = ('退房离店', '住宿激励') if want_reward else ('退房离店',)
+        if (not any(t in title for t in allowed_titles)
+                and title not in ('退房离F钩索','退房离钩索')):
             return None
     offset = checkout_offset(marker)
-    if abs(offset)>85:
+    if abs(offset) > (160 if width < 110 else 85):
         if width>=135 and abs(offset)<=320:
             return '横移对准退房点','checkout_a' if offset<0 else 'checkout_d'
         return '对准退房离店','checkout_left' if offset<0 else 'checkout_right'
@@ -159,6 +239,48 @@ def event_target(frame, task):
     if abs(offset) > 90:
         return '对准事件电话', 'phone_left' if offset < 0 else 'phone_right'
     return '靠近随机事件','event_step'
+
+
+def battle_start_marker(frame):
+    """「与目标交互后开启战斗」时，唯一粉白发光沙漏相对前进线的偏差和宽度。"""
+    import cv2
+    import numpy as np
+    if frame is None or getattr(frame, 'shape', ())[:2] != (1080, 1920):
+        return None
+    sub = frame[100:680, 200:1720, :3].astype(np.int16)
+    b, g, r = cv2.split(sub)
+    # 粉白发光沙漏：R 高、G/B 均衡偏粉，避开暖红地毯与金黄壁灯。
+    pink = ((r > 185) & (b > 110) & (g > 110) & (r - g > 30)
+            & (r - b > 20) & (r - b < 90) & (np.abs(b - g) <= 22)).astype('uint8')
+    groups = cv2.morphologyEx(pink, cv2.MORPH_CLOSE, np.ones((11, 11), np.uint8))
+    targets = []
+    for x, y, w, h, n in cv2.connectedComponentsWithStats(groups)[2][1:]:
+        x, y, w, h, n = map(int, (x, y, w, h, n))
+        if 25 <= w <= 260 and 55 <= h <= 360 and n >= 800 and h >= 1.15 * w:
+            targets.append((200 + x + w // 2, w))
+    if len(targets) != 1:
+        return None
+    center, width = targets[0]
+    return center - max(740, min(920, 960 - round(width * 0.6))), width
+
+
+def battle_start_target(frame, task):
+    """仅当明确提示「与目标交互后开启战斗」且中央交互条未出现时，接近唯一粉色沙漏。"""
+    if getattr(frame, 'shape', ())[:2] != (1080, 1920):
+        return None
+    if ''.join(_read(frame, task, 72, 287, 365, 328)) != '与目标交互后开启战斗':
+        return None
+    if _read(frame, task, 920, 540, 970, 585) or _read(frame, task, 1050, 537, 1300, 590):
+        return None
+    marker = battle_start_marker(frame)
+    if marker is None:
+        return '寻找战斗沙漏', 'battle_scan'
+    offset, width = marker
+    if width >= 40 and 90 < abs(offset) <= 360:
+        return '横移靠近战斗沙漏', 'battle_a' if offset < 0 else 'battle_d'
+    if abs(offset) > 90:
+        return '对准战斗沙漏', 'battle_left' if offset < 0 else 'battle_right'
+    return '靠近开启战斗', 'battle_step'
 
 
 EVENT_CONTINUE = ('关闭事件增益展示', (960, 950))
@@ -191,6 +313,102 @@ def event_continue(frame, task, *, hud_visible=False):
         if patch.mean()>125 or (patch.min(axis=2)>170).mean()>.02:
             return None
     return EVENT_CONTINUE
+
+
+CARD_GAIN_DISMISS = ('关闭获得卡牌展示', (960, 950))
+CARD_GAIN_HEADER = (850, 28, 1080, 96)
+REWARD_GAIN_HEADER = (825, 199, 1100, 275)
+CARD_GAIN_BOTTOM = (560, 840, 1360, 1060)
+_CARD_GAIN_HEADERS = frozenset({
+    '获得礼宾卡', '获得催化剂', '获得纪念品', '获得增益', '获得效果', '已获得',
+    '礼宾卡升级', '催化剂升级', '纪念品升级', '卡牌升级', '已升级', '已强化',
+})
+_CARD_GAIN_FORBIDDEN = (
+    '购买', '确认', '消耗', '领取', '放弃', '退出', '挑战', '兑换',
+    '精力', '银币', '招待券', '终止', '失败', '中止',
+)
+_DISMISS_PROMPTS = ('点击空白', '点击任意', '点击屏幕', '点击继续', '轻触空白')
+
+
+def card_gain_dismiss(frame, task):
+    """识别战后/选卡后的单卡获得或升级展示页（顶栏「获得礼宾卡」/奖励「已获得」/催化剂「Bonus」+ 底栏「点击空白处关闭」），仅点下方空白。"""
+    if getattr(frame, 'shape', ())[:2] != (1080, 1920):
+        return None
+    if any(_read(frame, task, *box) for box in (MODAL_TITLE, CHOICE_COST, CHOICE_LABEL)):
+        return None
+    room_title = ''.join(_read(frame, task, *ROOM_TITLE))
+    if room_title in ('商店', '补给商店'):
+        return None
+    if ''.join(_read(frame, task, *SUMMARY_TITLE)) in ('退房离店', '住宿中止', '战斗失败'):
+        return None
+    bottom = ''.join(_read(frame, task, *CARD_GAIN_BOTTOM))
+    if not bottom or any(word in bottom for word in _CARD_GAIN_FORBIDDEN):
+        return None
+    if not any(word in bottom for word in _DISMISS_PROMPTS):
+        return None
+    if room_title in ('纪念品选择', '礼宾卡选择', '催化剂选择'):
+        # 选卡后原位弹出的单卡 Bonus/升级展示（左/右两翼全暗，无确认按钮与费用）。
+        lf = frame[300:700, 320:680, :3]
+        rf = frame[300:700, 1240:1600, :3]
+        if (lf.size == 0 or rf.size == 0
+                or lf.mean() > 65 or rf.mean() > 65
+                or (lf.min(axis=2) > 150).mean() > 0.01
+                or (rf.min(axis=2) > 150).mean() > 0.01):
+            return None
+        center = frame[240:760, 790:1130, :3]
+        if center.size == 0 or center.mean() < 60:
+            return None
+    else:
+        raw_header = ''.join(_read(frame, task, *CARD_GAIN_HEADER))
+        if any(word in raw_header for word in _CARD_GAIN_FORBIDDEN):
+            return None
+        header_zh = ''.join(ch for ch in raw_header if '\u4e00' <= ch <= '\u9fff')
+        if header_zh not in _CARD_GAIN_HEADERS:
+            raw_lower = ''.join(_read(frame, task, *REWARD_GAIN_HEADER))
+            if any(word in raw_lower for word in _CARD_GAIN_FORBIDDEN):
+                return None
+            lower_zh = ''.join(ch for ch in raw_lower if '\u4e00' <= ch <= '\u9fff')
+            if lower_zh not in _CARD_GAIN_HEADERS:
+                return None
+    # 确保点击落点 (960, 950) 处于暗色空白背景，避开按钮和卡片主体。
+    x, y = CARD_GAIN_DISMISS[1]
+    patch = frame[y - 25:y + 25, x - 40:x + 40, :3]
+    if patch.size == 0 or patch.mean() > 90 or (patch.min(axis=2) > 150).mean() > 0.02:
+        return None
+    return CARD_GAIN_DISMISS
+
+
+REFORGE_CONFIRM = ('确认催化剂重塑', 'f')
+REFORGE_HEADER = (820, 28, 1120, 96)
+
+
+def reforge_confirm(frame, task):
+    """识别免费的「催化剂重塑」确认页（无中文弹窗、无费用、金色 [F] 确认），按 F 确认。"""
+    if getattr(frame, 'shape', ())[:2] != (1080, 1920):
+        return None
+    if ''.join(_read(frame, task, *ROOM_TITLE)) != '催化剂重塑':
+        return None
+    if _has_modal(frame, task) or _read(frame, task, *CHOICE_COST):
+        return None
+    header = ''.join(_read(frame, task, *REFORGE_HEADER))
+    if any(word in header for word in _CARD_GAIN_FORBIDDEN):
+        return None
+    label = ''.join(_read(frame, task, *CHOICE_LABEL))
+    if label != 'F确认' and not (label == '确认' and _keycap_f(frame, task)):
+        return None
+    wings = [frame[972:1005, x:r, :3] for x, r in ((1580, 1670), (1764, 1848))]
+    for part in wings:
+        b, g, r = part.mean(axis=(0, 1))
+        if g <= 170 or r <= b + 8 or (part.max(axis=2) < 150).sum() >= 20:
+            return None
+    x, y = CHOICE_CONFIRM
+    if frame[y - 5:y + 6, x - 6:x + 7, :3].min() < 150:
+        return None
+    key = frame[976:1000, 1677:1703, :3].min(axis=2)
+    cx, cy, cr, cb = CHOICE_COST
+    if .50 < (key < 98).mean() < .90 and frame[cy:cb, cx:cr, :3].max() < 120:
+        return REFORGE_CONFIRM
+    return None
 
 
 _DIALOGUE_FORBIDDEN = ('消耗', '支付', '购买', '扣除', '花费', '兑换', '银币', '招待券', '精力', '终止', '放弃')

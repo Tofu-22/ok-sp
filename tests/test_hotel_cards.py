@@ -269,3 +269,48 @@ class HotelCardsTests(unittest.TestCase):
         self.labels[hotel_special.CHOICE_LABEL] = ('F', '确认')
         self.assertEqual(hotel_cards.cards_action(frame, self.task, selected_x=1416),
                          ('确认礼宾卡', hotel_cards.CHOICE_CONFIRM))
+
+    def test_courtesy_halo_confirms_blue_and_purple_beside_gold_rarity(self):
+        # 复现 09/10 实测：1 号位金色稀有卡常驻金边未选中，2/3 号位选中时白边很弱但键帽外环与顶部烟雾显著发亮。
+        def make_frame(sel_idx, *, gold_unselected=True):
+            frame = self.screen('礼宾卡', selected=False)
+            frame[958:1016, 1560:1870] = (186, 218, 238)
+            frame[976:1000, 1679:1699] = 28
+            if gold_unselected:
+                # 1 号位金色稀有卡边缘常驻亮纹（含少量白点，但不具备选中外环/烟雾）。
+                frame[270:403, 348:352] = (190, 228, 250)
+                frame[270:360, 349:351] = 235
+                frame[270:403, 665:669] = (190, 228, 250)
+                frame[270:340, 666:668] = 235
+                frame[145:215, 506 - 30:506 + 30] = 95
+            cx = hotel_cards.NAME_X[sel_idx]
+            frame[145:215, cx - 120:cx + 120] = 105
+            frame[762:773, cx - 45:cx + 45] = 115
+            frame[806:818, cx - 45:cx + 45] = 115
+            return frame
+
+        self.words.return_value = ('查看礼宾卡',)
+        self.labels[hotel_special.ROOM_TITLE] = ('礼宾卡选择',)
+        self.labels[hotel_special.CHOICE_LABEL] = ('F', '确认')
+
+        f2 = make_frame(1)
+        self.assertTrue(hotel_cards._courtesy_halo_selected(f2, 1))
+        self.assertFalse(hotel_cards._courtesy_halo_selected(f2, 0))
+        self.assertFalse(hotel_cards._courtesy_halo_selected(f2, 2))
+        self.assertEqual(hotel_cards.cards_action(f2, self.task, selected_x=960),
+                         ('确认礼宾卡', hotel_cards.CHOICE_CONFIRM))
+        # 错误槽位不得确认
+        self.assertIsNone(hotel_cards.cards_action(f2, self.task, selected_x=506))
+        self.assertIsNone(hotel_cards.cards_action(f2, self.task, selected_x=1416))
+
+        f3 = make_frame(2)
+        self.assertEqual(hotel_cards.cards_action(f3, self.task, selected_x=1416),
+                         ('确认礼宾卡', hotel_cards.CHOICE_CONFIRM))
+        self.assertIsNone(hotel_cards.cards_action(f3, self.task, selected_x=960))
+
+        # 若另一槽位也有键帽外环高亮，则拒绝（冲突保护）。
+        f_amb = make_frame(1)
+        f_amb[762:773, 1416 - 45:1416 + 45] = 115
+        f_amb[806:818, 1416 - 45:1416 + 45] = 115
+        self.assertFalse(hotel_cards._courtesy_halo_selected(f_amb, 1))
+        self.assertIsNone(hotel_cards.cards_action(f_amb, self.task, selected_x=960))
