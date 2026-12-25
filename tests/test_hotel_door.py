@@ -1774,3 +1774,164 @@ class HotelDoorTest(unittest.TestCase):
               patch.object(hotel_door, '_gold_openings', return_value=[]),
               patch.object(hotel_door, '_portal', return_value=None)):
             self.assertIsNone(hotel_door.find_near_portal(f, threshold=True))
+
+    def test_partial_ocr_fragments_require_doorway_and_never_poison_seen(self):
+        # B1: 局部残片须过视觉门洞复核；失败时不得进入 seen，避免误报「候选门标未复核」
+        f = np.full((1080, 1920, 3), 30, dtype=np.uint8)
+        make_box = lambda name, x, y, w=60, h=24: SimpleNamespace(
+            name=name, x=x, y=y, width=w, height=h, center=lambda: (x + w // 2, y + h // 2)
+        )
+        groups = {k: [] for k in hotel_door._DOOR_PRIORITY}
+        seen = set()
+        task_bad = SimpleNamespace(ocr=lambda **kw: [
+            make_box('商店', 800, 220),
+            make_box('战斗·困难', 600, 220),
+            make_box('随机', 1000, 220),
+            make_box('恢复', 1100, 220),
+        ])
+        hotel_door._read_doors(f, task_bad, 320, 140, 1880, groups, seen=seen)
+        self.assertEqual(seen, set())
+        self.assertTrue(all(not v for v in groups.values()))
+
+        # 验证通过的残片加入 groups，仍不污染 seen
+        task_ok = SimpleNamespace(ocr=lambda **kw: [
+            make_box('补给商', 800, 220),
+            make_box('英战斗', 980, 220),
+            make_box('首领战', 1160, 220),
+            make_box('随机事', 1340, 220),
+        ])
+        with (patch.object(hotel_door, '_supply_marker', return_value=True),
+              patch.object(hotel_door, '_battle_marker', return_value=True),
+              patch.object(hotel_door, '_opening_under_label', return_value=True),
+              patch.object(hotel_door, '_marker', return_value=True)):
+            hotel_door._read_doors(f, task_ok, 320, 140, 1880, groups, seen=seen)
+        self.assertEqual(seen, set())
+        self.assertEqual(groups['补给门'], [(830, 220)])
+        self.assertEqual(groups['精英门'], [(1010, 220)])
+        self.assertEqual(groups['首领门'], [(1190, 220)])
+        self.assertEqual(groups['事件门'], [(1370, 220)])
+
+        # 商人 NPC（_supply_marker=False 或无门洞）不得误放行「补给商」
+        groups_npc = {k: [] for k in hotel_door._DOOR_PRIORITY}
+        with (patch.object(hotel_door, '_supply_marker', return_value=True),
+              patch.object(hotel_door, '_opening_under_label', return_value=False),
+              patch.object(hotel_door, '_curtain_under_label', return_value=False),
+              patch.object(hotel_door, '_supply_threshold_bar', return_value=False)):
+            hotel_door._read_doors(f, SimpleNamespace(ocr=lambda **kw: [make_box('补给商', 800, 220)]),
+                                   320, 140, 1880, groups_npc, seen=seen)
+        self.assertEqual(groups_npc['补给门'], [])
+
+    def test_classify_blue_badge_separates_supply_event_hard_and_incentive(self):
+        # B2: 实心对称天平 -> 补给门；对称圆章但蓝内纹非对称 -> 事件门；斜向 X 剑 / 扁平徽章 -> None
+        # 1. 对称白底菱形 + 对称蓝天平
+        b_sup = np.zeros((28, 28), dtype=bool)
+        w_sup = np.zeros((28, 28), dtype=bool)
+        w_sup[4:24, 4:24] = True
+        b_sup[6:22, 12:16] = True
+        b_sup[10:18, 6:10] = True
+        b_sup[10:18, 18:22] = True
+        self.assertEqual(hotel_door._classify_blue_badge(b_sup, w_sup), '补给门')
+
+        # 2. 对称白底圆章 + 非对称蓝内纹 -> 事件门
+        b_evt = np.zeros((28, 28), dtype=bool)
+        w_evt = np.zeros((28, 28), dtype=bool)
+        w_evt[3:25, 3:25] = True
+        b_evt[5:22, 5:14] = True
+        b_evt[15:23, 18:23] = True
+        self.assertEqual(hotel_door._classify_blue_badge(b_evt, w_evt), '事件门')
+
+        # 3. 战斗·困难斜向 X 剑（非对称 + 蓝多于白） -> None
+        b_hard = np.zeros((25, 22), dtype=bool)
+        w_hard = np.zeros((25, 22), dtype=bool)
+        for i in range(20):
+            b_hard[i:i + 4, max(0, 18 - i):min(22, 22 - i)] = True
+            if i < 12:
+                w_hard[12 + i // 2:15 + i // 2, 10 + i // 2:min(22, 14 + i // 2)] = True
+        self.assertIsNone(hotel_door._classify_blue_badge(b_hard, w_hard))
+
+        # 4. 住宿激励扁平蓝标（aspect > 1.35） -> None
+        b_gift = np.ones((22, 50), dtype=bool)
+        w_gift = np.zeros((22, 50), dtype=bool)
+        w_gift[19:, :] = True
+        self.assertIsNone(hotel_door._classify_blue_badge(b_gift, w_gift))
+
+    def test_scan_icon_doors_filters_hints_duplicates_and_npcs(self):
+        # B2: 红芯白刃图标无 OCR 时可补回；hints / 已识别门标附近不重复添加；蓝徽无门洞拒绝 NPC
+        f = np.full((1080, 1920, 3), 30, dtype=np.uint8)
+        cx, cy = 960, 220
+        f[cy - 10:cy + 10, cx - 10:cx + 10] = (110, 80, 190)   # 紫红芯
+        f[cy - 12:cy - 2, cx - 18:cx + 18] = (210, 215, 220)  # 浅色双刃
+        groups = {k: [] for k in hotel_door._DOOR_PRIORITY}
+        with (patch.object(hotel_door, '_opening_under_label', return_value=True),
+              patch.object(hotel_door, '_curtain_under_label', return_value=False),
+              patch.object(hotel_door, '_lit_portal', return_value=None),
+              patch.object(hotel_door, '_boss_portal_under_label', return_value=False)):
+            hotel_door._scan_icon_doors(f, groups, hints=())
+        self.assertEqual(len(groups['战斗门']), 1)
+
+        # 有 boss portal 且无 opening/curtain 时判为首领门
+        groups_boss = {k: [] for k in hotel_door._DOOR_PRIORITY}
+        with (patch.object(hotel_door, '_opening_under_label', return_value=False),
+              patch.object(hotel_door, '_curtain_under_label', return_value=False),
+              patch.object(hotel_door, '_lit_portal', return_value=None),
+              patch.object(hotel_door, '_boss_portal_under_label', return_value=True)):
+            hotel_door._scan_icon_doors(f, groups_boss, hints=())
+        self.assertEqual(len(groups_boss['首领门']), 1)
+
+        # 位于 hints（如 战斗·困难 / 住宿激励）附近时跳过
+        groups_hint = {k: [] for k in hotel_door._DOOR_PRIORITY}
+        with (patch.object(hotel_door, '_opening_under_label', return_value=True),
+              patch.object(hotel_door, '_curtain_under_label', return_value=False),
+              patch.object(hotel_door, '_lit_portal', return_value=None),
+              patch.object(hotel_door, '_boss_portal_under_label', return_value=False)):
+            hotel_door._scan_icon_doors(f, groups_hint, hints=[('战斗·困难', cx, cy + 18)])
+        self.assertEqual(groups_hint['战斗门'], [])
+
+        # 蓝色白底徽标（补给商人 NPC）：无门洞/门槛光带时即便 _lit_portal 为真也必须拒绝
+        f_npc = np.full((1080, 1920, 3), 30, dtype=np.uint8)
+        f_npc[180:204, 700:724] = (230, 230, 230)
+        f_npc[185:199, 709:715] = (210, 130, 60)
+        f_npc[189:195, 703:707] = (210, 130, 60)
+        f_npc[189:195, 717:721] = (210, 130, 60)
+        groups_npc = {k: [] for k in hotel_door._DOOR_PRIORITY}
+        with (patch.object(hotel_door, '_opening_under_label', return_value=False),
+              patch.object(hotel_door, '_curtain_under_label', return_value=False),
+              patch.object(hotel_door, '_supply_threshold_bar', return_value=False),
+              patch.object(hotel_door, '_lit_portal', return_value=(712, 240, 210))):
+            hotel_door._scan_icon_doors(f_npc, groups_npc, hints=())
+        self.assertEqual(groups_npc['补给门'], [])
+        self.assertEqual(groups_npc['事件门'], [])
+
+    def test_door_track_locate_falls_back_to_icon_when_text_sliced(self):
+        # B3: 走近门时文字被木框切碎，DoorTrack._locate 应回退到上方图标模板继续锁定原门
+        f = np.full((1080, 1920, 3), 30, dtype=np.uint8)
+        cx, ty = 960, 220
+        # 图标（独特的非对称十字+方块，确保 std>=15 且无伪峰）
+        f[ty - 40:ty - 16, cx - 12:cx + 12] = 180
+        f[ty - 34:ty - 22, cx - 6:cx + 6] = 40
+        f[ty - 40:ty - 34, cx - 12:cx - 6] = 240
+        # 文字行
+        f[ty + 4:ty + 18, cx - 22:cx + 22:4] = 230
+        track = hotel_door.DoorTrack(compensate=True)
+        track.lock(f, cx, ty, '战斗门')
+        self.assertTrue(track.icon_labels)
+        self.assertGreater(track.icon_dy, 0)
+
+        # 新帧：文字行完全被门框遮没，图标向右平移 12px
+        moved = np.full((1080, 1920, 3), 30, dtype=np.uint8)
+        dx = 12
+        moved[ty - 40:ty - 16, cx + dx - 12:cx + dx + 12] = 180
+        moved[ty - 34:ty - 22, cx + dx - 6:cx + dx + 6] = 40
+        moved[ty - 40:ty - 34, cx + dx - 12:cx + dx - 6] = 240
+        hit = track._locate(moved, reach=60)
+        self.assertIsNotNone(hit)
+        score, hx, hy, idx = hit
+        self.assertGreaterEqual(score, 0.72)
+        self.assertLessEqual(abs(hx - (cx + dx)), 3)
+        self.assertLessEqual(abs(hy - ty), 5)
+
+        # 同帧出现第二个相同图标时必须拒绝（门标不唯一）
+        dup = moved.copy()
+        dup[ty - 40:ty - 16, cx - 60:cx - 36] = moved[ty - 40:ty - 16, cx + dx - 12:cx + dx + 12]
+        self.assertIsNone(track._locate(dup, reach=100))
+        self.assertEqual(track.reason, '门标不唯一')

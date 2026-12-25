@@ -250,6 +250,27 @@ def _battle_marker(frame, x, y):
     return pale.sum() >= 50 and red.sum() >= 25
 
 
+def _supply_threshold_bar(frame, x, y):
+    # 钩索离屏后仍有天平和门槛。要求光带正对门名，中间为暗门洞，
+    # 光带下方仍有暗边，避免把灯和仓库地板当成入口。
+    import cv2
+    import numpy as np
+    if y + 35 >= 965 or x < 155 or x > 1920 - 155:
+        return False
+    area = frame[y+35:965,x-155:x+155,:3]
+    b,g,r = cv2.split(area)
+    gold = ((r>145)&(g>110)&(cv2.subtract(r,b)>50)&(cv2.subtract(g,b)>20)).astype('uint8')
+    bars = cv2.morphologyEx(gold,cv2.MORPH_OPEN,np.ones((1,12),np.uint8))
+    for u,v,w,h,n in cv2.connectedComponentsWithStats(bars)[2][1:]:
+        u,v,w,h,n = map(int,(u,v,w,h,n))
+        if (38 <= w <= 290 and 3 <= h <= .36*w and n >= 2*w
+                and abs(u+w//2-155) <= max(22,.45*w) and 1.35*w <= v <= 4*w
+                and v+h+15 < len(g) and (g[v-w:v-5,u:u+w]<90).mean()>.50
+                and (g[v+h+5:v+h+15,u:u+w]<105).mean()>.55):
+            return True
+    return False
+
+
 def _supply_marker(frame, x, y):
     # 第三房出口的蓝色天平旁有紫色菱形。房内商人也叫补给商店，但无此门标。
     patch = frame[max(0,y-52):y-3,x-22:x+22,:3].astype('int16')
@@ -266,22 +287,7 @@ def _supply_marker(frame, x, y):
         purple = (b > 85) & (b > g+24) & (r > g+8)
         if purple.sum() >= 35:
             return True
-    # 钩索离屏后仍有天平和门槛。要求光带正对门名，中间为暗门洞，
-    # 光带下方仍有暗边，避免把灯和仓库地板当成入口。
-    import cv2
-    import numpy as np
-    area = frame[y+35:965,x-155:x+155,:3]
-    b,g,r = cv2.split(area)
-    gold = ((r>145)&(g>110)&(cv2.subtract(r,b)>50)&(cv2.subtract(g,b)>20)).astype('uint8')
-    bars = cv2.morphologyEx(gold,cv2.MORPH_OPEN,np.ones((1,12),np.uint8))
-    for u,v,w,h,n in cv2.connectedComponentsWithStats(bars)[2][1:]:
-        u,v,w,h,n = map(int,(u,v,w,h,n))
-        if (38 <= w <= 290 and 3 <= h <= .36*w and n >= 2*w
-                and abs(u+w//2-155) <= max(22,.45*w) and 1.35*w <= v <= 4*w
-                and v+h+15 < len(g) and (g[v-w:v-5,u:u+w]<90).mean()>.50
-                and (g[v+h+5:v+h+15,u:u+w]<105).mean()>.55):
-            return True
-    return False
+    return _supply_threshold_bar(frame, x, y)
 
 
 def _lit_portal(frame, x):
@@ -423,6 +429,98 @@ def _opening_under_label(frame, x, y):
 
 _DOOR_NAMES = {'战斗':'战斗门', '精英战斗':'精英门', '菁英战斗':'精英门',
                '首领战斗':'首领门', '补给商店':'补给门', '随机事件':'事件门'}
+_PARTIAL_DOOR_NAMES = {
+    '补给商':'补给门', '给商店':'补给门', '补给':'补给门', '商店':'补给门',
+    '英战斗':'精英门', '精英战':'精英门', '菁英战':'精英门', '精英':'精英门',
+    '首领战':'首领门', '领战斗':'首领门', '首领':'首领门',
+    '随机事':'事件门', '机事件':'事件门', '随机':'事件门', '事件':'事件门',
+}
+_PARTIAL_FORBIDDEN = ('困难', '激励', '恢复', '购买', '领取', '退房', '选择')
+
+
+def _classify_blue_badge(bsub, wsub):
+    """区分实心对称白底蓝徽（补给门天平 / 事件门圆章）与斜向 X 剑（困难门）或扁平激励徽章。"""
+    import numpy as np
+    h, w = bsub.shape
+    if h < 18 or w < 18 or not (0.75 <= w / max(1, h) <= 1.35):
+        return None
+    bs, ws = int(bsub.sum()), int(wsub.sum())
+    if bs < 55 or ws < 65 or ws < bs:
+        return None
+    sub = (bsub | wsub).astype(np.uint8)
+    if float(sub.mean()) < 0.38:
+        return None
+    flip = np.fliplr(sub)
+    iou_bw = float((sub & flip).sum()) / max(1, int((sub | flip).sum()))
+    if iou_bw < 0.78:
+        return None
+    iou_b = float((bsub & np.fliplr(bsub)).sum()) / max(1, int((bsub | np.fliplr(bsub)).sum()))
+    return '补给门' if iou_b >= 0.58 else '事件门'
+
+
+def _scan_icon_doors(frame, groups, hints=(), *, in_shop_room=False):
+    """纯图标 + 门洞主定位：补读因模型穿模、钩索或浮窗遮住门名的真实出口。"""
+    import cv2
+    import numpy as np
+    if frame is None or getattr(frame, 'shape', ())[:2] != (1080, 1920):
+        return
+    roi = frame[20:440, 300:1780, :3].astype(np.int16)
+    b, g, r = roi[:, :, 0], roi[:, :, 1], roi[:, :, 2]
+
+    def _blocked(cx, ty):
+        if any(abs(cx - hx) <= 80 and abs(ty - hy) <= 60 for _, hx, hy in hints):
+            return True
+        return any(abs(cx - gx) <= 80 and abs(ty - gy) <= 60
+                   for pts in groups.values() for gx, gy in pts)
+
+    def _add(kind, cx, ty):
+        positions = groups[kind]
+        if not any(abs(cx - u) <= 18 and abs(ty - v) <= 20 for u, v in positions):
+            positions.append((cx, ty))
+
+    # 1. 红芯白刃徽标（战斗门 / 首领门）
+    red = ((r > g + 15) & (r > b + 15) & (r > 100) & (b >= g - 4)).astype(np.uint8)
+    red_dil = cv2.dilate(red, np.ones((7, 7), np.uint8))
+    n, _, stats, _ = cv2.connectedComponentsWithStats(red_dil)
+    for i in range(1, n):
+        x, y, w, h, _ = map(int, stats[i])
+        if not (16 <= w <= 85 and 16 <= h <= 85):
+            continue
+        cx, ty = 300 + x + w // 2, 20 + y + h + 8
+        if _blocked(cx, ty) or not _battle_marker(frame, cx, ty):
+            continue
+        op = _opening_under_label(frame, cx, ty)
+        cu = _curtain_under_label(frame, cx, ty)
+        lp = _lit_portal(frame, cx) is not None
+        bp = _boss_portal_under_label(frame, cx, ty)
+        if not (op or cu or lp or bp):
+            continue
+        kind = '首领门' if (bp and not op and not cu) else '战斗门'
+        _add(kind, cx, ty)
+
+    # 2. 实心对称白底蓝徽（补给门 / 事件门）
+    blue = (b > 110) & (b > r + 28) & (b > g + 10)
+    white = (roi.min(axis=2) > 155) & (roi.max(axis=2) - roi.min(axis=2) < 60)
+    bw = (blue | white).astype(np.uint8)
+    bw_c = cv2.morphologyEx(bw, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    n, _, stats, _ = cv2.connectedComponentsWithStats(bw_c)
+    for i in range(1, n):
+        x, y, w, h, _ = map(int, stats[i])
+        if not (18 <= w <= 75 and 18 <= h <= 75):
+            continue
+        kind = _classify_blue_badge(blue[y:y + h, x:x + w], white[y:y + h, x:x + w])
+        if kind is None:
+            continue
+        cx, ty = 300 + x + w // 2, 20 + y + h + 8
+        if _blocked(cx, ty):
+            continue
+        # 蓝白徽标绝不用 _lit_portal，避免餐厅壁灯误放行补给商人 NPC；也不认紫色钩索。
+        op = _opening_under_label(frame, cx, ty)
+        cu = _curtain_under_label(frame, cx, ty)
+        bar = _supply_threshold_bar(frame, cx, ty)
+        if not (op or cu or bar):
+            continue
+        _add(kind, cx, ty)
 
 
 # Normal battle is always preferred. Otherwise preserve the pre-existing
@@ -537,6 +635,44 @@ def _read_doors(frame, task, left, top, right, groups, *, near=False, seen=None,
                 label_y = word.y
                 if max(MIN_LABEL_X, left + 45) <= center <= min(1780, right - 45) and y_lo <= label_y <= 545:
                     hints.append((name, center, label_y))
+                continue
+            if name in _PARTIAL_DOOR_NAMES and not any(bad in name for bad in _PARTIAL_FORBIDDEN):
+                values = tuple(getattr(word, key, None) for key in ('x','y','width','height'))
+                if any(not isinstance(value, (int,float)) or not isfinite(value) for value in values):
+                    continue
+                center = word.center()[0]
+                label_y = word.y
+                if not (20 <= word.width <= 130 and 10 <= word.height <= 75
+                        and max(MIN_LABEL_X, left + 45) <= center <= min(1780, right - 45)
+                        and y_lo <= label_y <= 545):
+                    continue
+                if near and label_y >= 170:
+                    continue
+                kind = _PARTIAL_DOOR_NAMES[name]
+                if kind == '补给门':
+                    verified = _supply_marker(frame, center, label_y) and (
+                        _opening_under_label(frame, center, label_y)
+                        or _curtain_under_label(frame, center, label_y)
+                        or _supply_threshold_bar(frame, center, label_y)
+                    )
+                elif kind == '精英门':
+                    verified = _battle_marker(frame, center, label_y) and (
+                        _opening_under_label(frame, center, label_y)
+                        or _curtain_under_label(frame, center, label_y)
+                        or _lit_portal(frame, center) is not None
+                    )
+                elif kind == '首领门':
+                    verified = _marker(frame, center, label_y, '首领门')
+                else:
+                    verified = (
+                        _opening_under_label(frame, center, label_y)
+                        or _curtain_under_label(frame, center, label_y)
+                        or _lit_portal(frame, center) is not None
+                    )
+                if verified:
+                    positions = groups[kind]
+                    if not any(abs(center-u) <= 12 and abs(label_y-v) <= 15 for u,v in positions):
+                        positions.append((center,label_y))
             continue
         values = tuple(getattr(word, key, None) for key in ('x','y','width','height'))
         if any(not isinstance(value, (int,float)) or not isfinite(value) for value in values):
@@ -607,6 +743,8 @@ def door_action(frame, task, *, verified_prompt=False, track=None):
         # A merchant may carry the same label as a real shop door.
         groups['补给门'] = [(x,y) for x,y in groups['补给门'] if _supply_marker(frame,x,y)]
         seen = {p for p in seen if p[0] != '补给门' or (p[1],p[2]) in groups['补给门']}
+    if picking or needs_more():
+        _scan_icon_doors(frame, groups, hints, in_shop_room=bool(track and track.in_shop_room))
     if track is not None:
         track.block_search = False
         track.occluded_hint = None
@@ -1361,6 +1499,17 @@ class DoorTrack:
             for i in range(-1, 19):
                 scale = 1 + i*.08
                 self.labels.append(cv2.resize(text, None, fx=scale, fy=scale))
+        iy0, iy1 = max(0, ty0 - 48), max(0, ty0 - 4)
+        ix0, ix1 = max(0, self.half_w - 26), min(self.mark.shape[1], self.half_w + 26)
+        icon = self.mark[iy0:iy1, ix0:ix1]
+        self.icon_labels = []
+        self.icon_dy = 0
+        if icon.shape[0] >= 20 and icon.shape[1] >= 20 and icon.std() >= 15:
+            icon_blur = cv2.GaussianBlur(icon, (3, 3), 0.8)
+            self.icon_dy = ty0 - (iy0 + iy1) // 2
+            for i in range(-1, 19):
+                scale = 1 + i*.08
+                self.icon_labels.append(cv2.resize(icon_blur, None, fx=scale, fy=scale))
         self.scale = 1
         self.template_reads = 0
         self.portal = None
@@ -1397,7 +1546,47 @@ class DoorTrack:
             y = top+v+(0 if labels else mark_y_offset)
             hits.append((best, second, x, y, index))
         if not hits:
-            return None
+            icon_labels = getattr(self, 'icon_labels', None)
+            icon_dy = getattr(self, 'icon_dy', 0)
+            if not icon_labels or icon_dy <= 0:
+                return None
+            sub_icons = icon_labels[max(0, self.scale - 1):self.scale + 3]
+            icon_y = self.y - icon_dy
+            il = max(240, self.x - reach - 44)
+            ir = min(1880, self.x + reach + 44)
+            it = max(0, icon_y - 52)
+            ib = min(590, icon_y + 52)
+            if ib <= it or ir <= il:
+                return None
+            iarea = cv2.GaussianBlur(
+                cv2.cvtColor(frame[it:ib, il:ir, :3], cv2.COLOR_BGR2GRAY), (3, 3), 0.8
+            )
+            ihits = []
+            for index, template in enumerate(sub_icons, max(0, self.scale - 1)):
+                if iarea.shape[0] < template.shape[0] or iarea.shape[1] < template.shape[1]:
+                    continue
+                scores = cv2.matchTemplate(iarea, template, cv2.TM_CCOEFF_NORMED)
+                _, best, _, (u, v) = cv2.minMaxLoc(scores)
+                if best < threshold:
+                    continue
+                scores[max(0, v - 16):v + 17, max(0, u - 16):u + 17] = 0
+                second = float(scores.max())
+                ix = il + u + template.shape[1] // 2
+                iy = it + v + template.shape[0] // 2
+                scale_f = 1 + (index - 1) * .08
+                ihits.append((best, second, ix, iy + round(icon_dy * scale_f), index))
+            if not ihits:
+                return None
+            winner = max(ihits, key=lambda h: h[0])
+            wbest, wsec, wx, wy, widx = winner
+            rival_floor = max(threshold, wbest - 0.12)
+            if wsec >= rival_floor or any(
+                    (abs(mx - wx) > 16 or abs(my - wy) > 16) and b >= rival_floor
+                    for b, _, mx, my, _ in ihits):
+                self.reason = '门标不唯一'
+                return None
+            self.reason = ''
+            return wbest, wx, wy, widx
         winner = max(hits, key=lambda h: h[0])
         wbest, wsec, wx, wy, widx = winner
         rival_floor = max(threshold, wbest - 0.12)
