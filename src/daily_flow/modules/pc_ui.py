@@ -104,6 +104,14 @@ def read_pc(frame, task, features, mode):
     if not title:
         title = hit('mail_got', 874, 182, 1046, 284, threshold=.83)
     hint = hit('close_text', 814, 932, 1106, 1030, threshold=.81)
+    if title and not hint and callable(getattr(task, 'ocr', None)):
+        from src.daily_flow.ocr import blank_hint, read_region_words
+        try:
+            words = ''.join(read_region_words(frame, task, 800, 920, 1120, 1030))
+        except (RuntimeError, AttributeError):
+            words = ''
+        if blank_hint(words, '点击空白区域关闭'):
+            hint = (960, 990)
     if title or hint:
         return Snapshot(OVERLAY, (Target(CLOSE, (960, 910)),)) if title and hint else Snapshot()
 

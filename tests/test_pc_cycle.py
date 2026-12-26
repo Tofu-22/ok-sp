@@ -923,3 +923,12 @@ class MailEscRetryTests(unittest.TestCase):
         self.assertTrue(result.returned_home)
         self.assertEqual(final, HOME)
         self.assertGreaterEqual(elapsed, 2.4 + 32 * .15)  # 切页等待 16 次、恢复守候 32 次成功读取
+
+    def test_obtained_overlay_accepts_ocr_close_text_fallback(self):
+        from src.daily_flow.modules import pc_ui
+        frame = __import__('numpy').zeros((1080, 1920, 3), __import__('numpy').uint8)
+        fake_task = SimpleNamespace(ocr=lambda **kw: [SimpleNamespace(name='点击空白区域关闭')])
+        with patch.object(pc_ui, 'unique_hit', side_effect=lambda _f, _fs, spec, _t: (960, 220) if spec.name == 'sp_auto_obtained' else None):
+            snap = pc_ui.read_pc(frame, fake_task, None, 'mail')
+        self.assertEqual(snap.page, pc_ui.OVERLAY)
+        self.assertEqual(snap.targets[0].key, pc_ui.CLOSE)
