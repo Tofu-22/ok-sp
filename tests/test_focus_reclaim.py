@@ -268,6 +268,7 @@ class FocusReclaimTests(unittest.TestCase):
 
     def test_main_defaults_both_fork_switches_on(self):
         import ast
+        from pathlib import Path
         tree = ast.parse(Path('main.py').read_text(encoding='utf8'))
         defaults = None
         for node in ast.walk(tree):

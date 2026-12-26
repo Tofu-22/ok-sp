@@ -117,15 +117,15 @@ class AutoClearPendingTests(unittest.TestCase):
                 return (700, 400)
             return None
 
-        self.assertTrue(vine_shop._shop(fake_hit))
-        self.assertIn(('vine_shop', .84), calls)
+        frame = SimpleNamespace(shape=(1080, 1920, 3))
+        self.assertTrue(vine_shop._shop(frame, fake_hit))
+        self.assertIn(('vine_shop', .90), calls)
 
         calls.clear()
         offer = vine_shop.Offer('同族', (15, 3), 10, (0, 0), (894, 475), name='同心拉格')
         task = SimpleNamespace(config={vine_shop.OPTION: True}, sleep=Mock(), ocr=Mock(return_value=[]))
         native = Mock()
         lease = SimpleNamespace(assert_valid=Mock())
-        frame = SimpleNamespace(shape=(1080, 1920, 3))
         aj = MagicMock()
         aj.begin.return_value = 'tok'
         with patch.object(vine_shop, '_read', return_value=('7',)):
