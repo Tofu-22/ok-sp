@@ -18,7 +18,7 @@ import time
 from src.config import GAME_CLASS, GAME_EXE, child_selected
 from src.daily_flow.actions import default_lease_manager, refused
 from src.daily_flow.camera_turn import check_run, check_view_turn, training_units, turn
-from src.daily_flow.journal import LEGACY_ESTATE_PENDING_PATH as LOCK
+from src.daily_flow.journal import LEGACY_ESTATE_PENDING_PATH as LOCK, auto_clear_pending_enabled
 from src.daily_flow.key_runtime import one_action
 from src.daily_flow.window_retry import INTERRUPTIONS, UNCLEAR_INPUT, hard_stop
 from src.estate_run import BONUS, ESC, INCOME, TARGETS, button
@@ -217,7 +217,7 @@ class ChildInputBase:
         self.adapter = adapter
         self.capture = adapter.capture
         self.hwnd_window = adapter.capture.hwnd_window
-        if LOCK.exists():
+        if LOCK.exists() and not auto_clear_pending_enabled():
             raise RuntimeError("上次领取结果未核实，已阻止重复操作。请先人工核账，见 README。")
         self._estate = estate
         self._lock = threading.RLock()
@@ -935,13 +935,16 @@ class ChildEstateInput(ChildInputBase):
                 elif action in (BONUS, INCOME):
                     if self.pending is not None:
                         raise RuntimeError('上一笔提交尚未核验，未点击。')
-                    # Must be on disk before the press. Any failure leaves the pending marker.
-                    LOCK.parent.mkdir(exist_ok=True)
-                    with LOCK.open("x", encoding="utf8") as f:
+                    if auto_clear_pending_enabled():
                         self.pending = action
-                        f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + action)
-                        f.flush()
-                        os.fsync(f.fileno())
+                    else:
+                        # Must be on disk before the press. Any failure leaves the pending marker.
+                        LOCK.parent.mkdir(exist_ok=True)
+                        with LOCK.open("x", encoding="utf8") as f:
+                            self.pending = action
+                            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + action)
+                            f.flush()
+                            os.fsync(f.fileno())
                 self._press_call("click", "left", x=client[0], y=client[1], key="left", down_time=.06)
                 return True
             finally:
@@ -953,6 +956,8 @@ class ChildEstateInput(ChildInputBase):
             raise RuntimeError("提交与回执不匹配。")
         if self.journal:
             self.journal.confirm(self.token, action)
+        elif auto_clear_pending_enabled():
+            LOCK.unlink(missing_ok=True)
         else:
             LOCK.unlink()
         self.pending = None

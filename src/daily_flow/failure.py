@@ -825,13 +825,18 @@ def coffee_result(outcome, info=None, *, hard_stop=None, kept=False, start=()) -
     info = info or {}
     done = next((str(info[key]) for key in ('当前操作', '活动导航') if info.get(key)), '')
     step = f'「{redact(done, 24)}」之后' if done else '启动阶段'
+    from src.daily_flow.journal import auto_clear_pending_enabled
+    auto_clear = auto_clear_pending_enabled()
     if not isinstance(outcome, BaseException):
         found = known_cause(outcome)
         if found is None:
             found = Cause(Kind.UNKNOWN, safe_note(outcome) or '没有给出原因')
-        return _coffee(found, step, kept)
+        return _coffee(found, step, False if auto_clear else kept)
     chain = _chain(outcome)
     stop = stop_cause(hard_stop) if hard_stop else None
+    if auto_clear:
+        origin = [error for error in chain if str(error) != COFFEE_KEPT]
+        return _coffee(stop or error_cause(origin[0] if origin else outcome), step, False)
     if kept or str(outcome) == COFFEE_KEPT or _claim_began(chain):
         sent = any(type(error) is RuntimeError and str(error) == COFFEE_WAITED for error in chain)
         origin = [error for error in chain if str(error) != COFFEE_KEPT]

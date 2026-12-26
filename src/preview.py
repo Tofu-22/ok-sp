@@ -106,6 +106,9 @@ class Preview(QObject):
 
     def _on_notification(self, message, title=None, error=False, *_args, **_kwargs):
         """任务因待核验记录报错停止时，转到主线程弹出直达该笔记录的提示（#143）。只读。"""
+        from src.daily_flow.journal import auto_clear_pending_enabled
+        if auto_clear_pending_enabled():
+            return
         if error and is_pending_block(message):
             self.blocked.emit(message, title if isinstance(title, str) else '')
 

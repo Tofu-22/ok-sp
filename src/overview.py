@@ -152,6 +152,10 @@ class PendingWatch(QObject):
         return getattr(manager, '_owner', None) is not None
 
     def check(self):
+        from src.daily_flow.journal import auto_clear_pending_enabled
+        if auto_clear_pending_enabled():
+            self.close_notice()
+            return None
         if self.lease_busy():
             return None
         records, error = _status(self.journal)  # 只读

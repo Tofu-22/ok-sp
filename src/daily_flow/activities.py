@@ -1078,9 +1078,10 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                         stop.unsettled = vine_shop_journal.has_pending()
                         raise
                     except VineShopUncertain:
-                        if not vine_shop_journal.has_pending() or journal.has_pending():
+                        from src.daily_flow.journal import auto_clear_pending_enabled
+                        if not auto_clear_pending_enabled() and (not vine_shop_journal.has_pending() or journal.has_pending()):
                             raise
-                        task.info_set('红藤商店', '本笔购买结果未确认，跳过购物，不影响其他任务')
+                        task.info_set('红藤商店', '本笔购买结果未确认，跳过本轮购物，继续牌局')
                         updated = {}
                 if updated:
                     player.levels.update(updated)

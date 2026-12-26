@@ -86,6 +86,7 @@ class ActionJournal:
         self._written = None
         self._writing = False
         self.archive_problem = ''  # 最近一次红藤旧局记录未能留档的原因（#147）
+        self._mem_record: dict | None = None
 
     def _path(self, kind):
         return self._root.with_name(self._root.stem + '-' + kind.replace('_', '-') + '.json')
@@ -100,6 +101,8 @@ class ActionJournal:
         所有作用域都认，旧记录迁移也不会碰它们。标记登记的移出文件已不存在、与核对内容一致，
         或与原位置当前的记录逐字节相同时视为已解决，不再阻止；读不出或不一致时一直阻止。
         """
+        if auto_clear_pending_enabled():
+            return []
         try:
             names = _list_names(self._root.parent)
         except OSError:
@@ -145,6 +148,8 @@ class ActionJournal:
 
     def vine_shop_record_id(self) -> str | None:
         """当前局内商店记录的内容摘要。没有记录返回 None，读不出返回空串（不与任何内容相符）。"""
+        if auto_clear_pending_enabled():
+            return None
         if self.kind != VINE_SHOP:
             return None
         try:
@@ -161,6 +166,8 @@ class ActionJournal:
         有记录却没有移出时，原因写在 archive_problem；没有记录时为空串。
         """
         self.archive_problem = ''
+        if auto_clear_pending_enabled():
+            return False
         if self.kind != VINE_SHOP:
             return False
         try:
@@ -207,6 +214,8 @@ class ActionJournal:
             moved.unlink(missing_ok=True)
 
     def has_pending(self) -> bool:
+        if auto_clear_pending_enabled():
+            return False
         return bool(self.pending_message())
 
     def _format_pending_detail(self) -> str:
@@ -239,6 +248,8 @@ class ActionJournal:
         return f'存在未核验的{record.title}（{record.file_name}）。{record.scope}请先人工核对。{detail}'
 
     def pending_message(self) -> str:
+        if auto_clear_pending_enabled():
+            return ''
         if not self._written and not self._writing:
             self._scope_legacy_records()
         records = self.scoped_records()
@@ -265,10 +276,14 @@ class ActionJournal:
         return ''
 
     def scoped_records(self):
+        if auto_clear_pending_enabled():
+            return {}
         return {kind: record for kind in _SCOPES if (path := self._path(kind)).exists()
                 and (record := _snapshot(kind, path)) is not None}
 
     def assert_clear(self) -> None:
+        if auto_clear_pending_enabled():
+            return None
         message = self.pending_message()
         if message:
             raise PendingOperationError(message)
@@ -278,6 +293,15 @@ class ActionJournal:
         return self.begin(ActionPlan('estate', name, '城市地产', action, '核对地产收益和里程碑', mutating=True))
 
     def begin(self, plan: ActionPlan) -> str:
+        if auto_clear_pending_enabled():
+            token = f'{plan.module_id}:{plan.action_id}:{time.time_ns()}'
+            self._mem_record = {
+                'token': token,
+                'module_id': plan.module_id,
+                'target_key': plan.target_key,
+                'overlay_close_attempted': False,
+            }
+            return token
         self.assert_clear()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         token = f'{plan.module_id}:{plan.action_id}:{time.time_ns()}'
@@ -314,11 +338,14 @@ class ActionJournal:
             raise PendingOperationError('待核验记录无法读取，保留原记录并停止输入。') from error
 
     def check_overlay_close(self, token: str, module_id: str) -> None:
-        if self.legacy_path.exists():
-            raise PendingOperationError('地产待核验记录存在')
-        if self.kind != DAILY:
-            ActionJournal(self._root, self.legacy_path).assert_clear()
-        record = self._read()
+        if auto_clear_pending_enabled():
+            record = self._mem_record
+        else:
+            if self.legacy_path.exists():
+                raise PendingOperationError('地产待核验记录存在')
+            if self.kind != DAILY:
+                ActionJournal(self._root, self.legacy_path).assert_clear()
+            record = self._read()
         allowed = {'signin': {'signin_claim', 'calendar_claim'},
                    'detective': {'pass_track_claim', 'pass_tasks_claim'},
                    'mail': {'mail_claim', 'mail_all'}, 'roam': {'footprint_claim'}}
@@ -330,6 +357,9 @@ class ActionJournal:
 
     def reserve_overlay_close(self, token: str, module_id: str) -> None:
         self.check_overlay_close(token, module_id)
+        if auto_clear_pending_enabled():
+            self._mem_record['overlay_close_attempted'] = True
+            return
         read = self._read()
         record = {**read, 'overlay_close_attempted': True}
         _replace_json(self.path, record, read)
@@ -337,6 +367,9 @@ class ActionJournal:
 
     @_patient  # 每次重试都重新核对是不是这一笔
     def confirm(self, token: str, evidence: str = '') -> None:
+        if auto_clear_pending_enabled():
+            self._mem_record = None
+            return None
         record = self._read()
         if record.get('token') != token:
             raise PendingOperationError('待核验记录与本次回执不匹配，保留原记录。')
@@ -354,6 +387,9 @@ class ActionJournal:
         返回 False 并原样保留；读写文件出错时抛出 OSError（存储异常），记录同样保留。
         从不触碰旧版地产记录。
         """
+        if auto_clear_pending_enabled():
+            self._mem_record = None
+            return bool(token)
         if not token:
             return False
         try:
@@ -373,6 +409,9 @@ class ActionJournal:
         return True
 
     def mark_uncertain(self, token: str, reason: str) -> None:
+        if auto_clear_pending_enabled():
+            self._mem_record = None
+            return None
         read = self._read()
         if read.get('token') != token:
             return
@@ -542,6 +581,8 @@ def _record_paths(journal: 'ActionJournal') -> list[tuple[str, Path]]:
 
 def list_pending_records(journal: 'ActionJournal | None' = None) -> list[PendingRecord]:
     """只读列出各项记录和保护标记，不触发旧记录迁移。"""
+    if auto_clear_pending_enabled():
+        return []
     journal = journal or ActionJournal()
     records = [record for kind, path in _record_paths(journal)
                if (record := _snapshot(kind, path)) is not None]
@@ -1125,3 +1166,36 @@ class NoPendingJournal:
 
     def assert_clear(self) -> None:
         return None
+
+
+AUTO_CLEAR_SWITCH = '启动前自动清理待核验记录'
+
+
+def auto_clear_pending_enabled() -> bool:
+    """读取「高级 → 启动前自动清理待核验记录」；无 global_config 时（如单测）默认返回 False。"""
+    try:
+        from ok import og
+        return og.global_config.get_config('高级').get(AUTO_CLEAR_SWITCH) is True
+    except Exception:
+        return False
+
+
+def clear_stale_pending(folder: Path | str = DEFAULT_PENDING_PATH.parent) -> int:
+    """清除目录中的待核验锁文件（daily-pending*.json、estate-pending.txt），不碰其他配置或归档目录。"""
+    root = Path(folder)
+    removed = 0
+    try:
+        names = _list_names(root)
+    except OSError:
+        return 0
+    for name in names:
+        if not (fnmatch.fnmatch(name, 'daily-pending*.json') or name.casefold() == 'estate-pending.txt'):
+            continue
+        path = root / name
+        try:
+            if path.is_file():
+                path.unlink(missing_ok=True)
+                removed += 1
+        except OSError:
+            continue
+    return removed

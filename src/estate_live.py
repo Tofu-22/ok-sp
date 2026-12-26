@@ -19,7 +19,7 @@ from src.config import GAME_CLASS, GAME_EXE, host_input_ready
 from src.daily_flow.camera_turn import check_run, check_view_turn, training_units, turn
 from src.daily_flow.key_runtime import one_action
 from src.daily_flow.window_retry import INTERRUPTIONS, blocked, hard_stop
-from src.daily_flow.journal import LEGACY_ESTATE_PENDING_PATH as LOCK
+from src.daily_flow.journal import LEGACY_ESTATE_PENDING_PATH as LOCK, auto_clear_pending_enabled
 from src.resolution import client_point, scale_point, supported_size, unsupported_reason
 
 
@@ -216,7 +216,7 @@ class LiveInput(PynputInteraction):
     def __init__(self, capture, *, refresh=False, no_steal_focus=False, background=False):
         if _selected is None and not refresh:
             raise RuntimeError('游戏尚未绑定，未发送输入。请打开游戏窗口后重新运行任务，助手会自动识别并绑定。')
-        if LOCK.exists():
+        if LOCK.exists() and not auto_clear_pending_enabled():
             raise RuntimeError('上次领取结果未核实，已阻止重复操作。请先人工核账，见 README。')
         if not isinstance(capture, WindowsGraphicsCaptureMethod):
             raise RuntimeError('实机任务要求 WGC 截图，游戏窗口可能尚未连接成功，未发送输入。请确认游戏窗口可见且未最小化，然后重新运行任务。')

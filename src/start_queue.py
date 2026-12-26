@@ -30,6 +30,9 @@ def install_full_start(controller):
 
     def _do_start(task=None, exit_after=False):
         from ok import og
+        from src.daily_flow.journal import auto_clear_pending_enabled, clear_stale_pending
+        if auto_clear_pending_enabled():
+            clear_stale_pending()
         if task is None or isinstance(task, int) or onetime_active(getattr(og, 'executor', None)):
             return native(task, exit_after)
         # 任务已在 OK 的待启动列表里。不带任务执行完整启动，OK 在最后启用列表里的任务；取消过的不在其中。

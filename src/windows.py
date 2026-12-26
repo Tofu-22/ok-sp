@@ -41,6 +41,9 @@ class 地产前台键鼠(只读):
         from ok import og
         if og.executor.is_executor_thread():
             self._fresh_task = True
+            from src.daily_flow.journal import auto_clear_pending_enabled, clear_stale_pending
+            if auto_clear_pending_enabled():
+                clear_stale_pending()
 
     def _new_input(self, driver):
         from ok import og

@@ -133,8 +133,15 @@ def _settle(task, outcome, run, step, *, own='', claim=None, wrapper=(), words=N
     """各任务共用的判断顺序：可能已发出的操作 → 本轮新出现的记录 → 启动时就有的记录 → 普通原因。
 
     own 是本任务写记录时用的模块名；其他模块的记录不当作本任务的操作，只另外点名。"""
+    from src.daily_flow.journal import auto_clear_pending_enabled
     error = outcome if isinstance(outcome, BaseException) else None
     chain = _chain(error)
+    if auto_clear_pending_enabled():
+        if error is not None:
+            origin = [item for item in chain if type(item).__name__ not in wrapper]
+            cause = run.stop or error_cause(origin[0] if origin else error)
+            return _from_cause(task, cause, step, words, retries)
+        return _plain(task, outcome, run, step, words, retries)
     main, shop, foreign = _sorted_records(run, own)
     first = first_cause([item for item in chain if type(item).__name__ not in wrapper], run.stop) if error else None
     block = classify_block(str(error)) if error else classify_block('')
@@ -395,7 +402,8 @@ def vine_result(task, outcome, info, run):
         claim = Claim(SHOP, what='购买或出售')
     found = _settle(task, outcome, run, _after(info, '当前操作', '活动导航'), own='vine', claim=claim, words=_VINE_WORDS,
                     wrapper=('RewardUncertain', 'VineShopUncertain'))
-    archived = len(_archived(run.journal) - run.history)
+    from src.daily_flow.journal import auto_clear_pending_enabled
+    archived = 0 if auto_clear_pending_enabled() else len(_archived(run.journal) - run.history)
     if archived:  # 开新局后旧局已不能核对：不当作待处理，但要说明结果仍不明
         found = replace(found, notice=f'旧局商店有 {archived} 笔买卖结果不明，记录已留档（configs/{_HISTORY}），不影响新局')
     return found
