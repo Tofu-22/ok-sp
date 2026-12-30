@@ -6,8 +6,8 @@ from src import task_registry as registry
 
 
 VERSION = 'v0.0.44'
-# 仅在 Mirror酱分配并核实资源 ID 后启用 OK 原生更新源。
-MIRRORCHYAN_RID = 'Xicheng-Z_ok-sp'
+# Fork 版本不再使用上游 Mirror酱 更新源。
+MIRRORCHYAN_RID = ''
 
 # 来自实机核对的客户端标识。窗口标题可能带尾部空格，交给 OK 时保留原值。
 GAME_EXE = 'SilverPalaceClient-Win64-Shipping.exe'
@@ -84,7 +84,7 @@ def build_config(exe: str, hwnd_class: str = '', title: str | re.Pattern = '', *
         'ocr': {'auto_simplify': True, 'default': {'lib': 'onnxocr', 'params': {'use_openvino': True}}},
         'template_matching': {'coco_feature_json': 'assets/features.json', 'template_folder': 'assets/templates'},
         'about': 'QQ 交流群 698130590\n基于 ok-script（Copyright 2026 ok-oldking）\nhttps://github.com/ok-oldking/ok-script',
-        'links': {'default': {'github': 'https://github.com/Xicheng-Z/ok-sp'}},
+        'links': {'default': {'github': 'https://github.com/Tofu-22/ok-sp'}},
         'onetime_tasks': [list(item) for item in (TOOL_TASKS if diagnostics else ONETIME_TASKS)],
         'trigger_tasks': [list(item) for item in (BACKGROUND_TASKS if diagnostics else BACKGROUND_TASKS + ASSIST_TASKS)],
         **({'child_session': child_session} if child_session is not None else {}),
