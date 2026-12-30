@@ -797,6 +797,13 @@ class _StaleFinish(Exception):
 def _check_manual_skills(guard=None, *, finish=False):
     import win32api
     from time import monotonic, sleep
+    from src.estate_live import _reclaim_enabled
+    if _reclaim_enabled():
+        while any(win32api.GetAsyncKeyState(k) & 0x8000 for k in (69, 81)):
+            if guard is not None:
+                guard()
+            sleep(.02)
+        return
     # 实时辅助：玩家碰一下 Q/E 不停手，等松开再继续；按住不放时由 guard 判定为接管。
     end = monotonic() + getattr(guard, '__dict__', {}).get('tap_grace', 0)
     while any(win32api.GetAsyncKeyState(k) & 0x8000 for k in (69, 81)):

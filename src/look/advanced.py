@@ -48,7 +48,7 @@ def sections(category, tasks):
         general = global_settings('高级')
         yield '启动和结束', general, ['启动助手后自动运行一键日常', '一键日常完成后关闭游戏和助手', '游戏关闭后关闭启动器']
         yield '显示和快捷键', general, ['日志小窗', '分辨率不对时自动改', 'F10 快捷开关常驻战斗']
-        yield '窗口和输入', general, ['失焦自动抢回焦点', '后台点击时短暂保护鼠标', 'WindowPos 鼠标增量跟随', '前台点击使用 PostMessage（实验）']
+        yield '窗口和输入', general, ['仅 F10 停止（自动抢焦点和鼠标）', '后台点击时短暂保护鼠标', 'WindowPos 鼠标增量跟随', '前台点击使用 PostMessage（实验）']
 
 
 class Actions(Field):
