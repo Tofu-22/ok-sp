@@ -8,6 +8,9 @@ from src.daily_flow.modules import marker_walk as mw
 from src.daily_flow.modules.marker_vision import RING, Stillness, screen_bearing
 from src.daily_flow.modules.training_vision import Scene
 
+BEHIND_BOOST = 32.  # 小于 turn_rate.FURTHEST (35°)，确保每次加大转向后 SIFT 仍能量出实转角
+BEHIND_TURNS = 5    # 判定宝箱在角色与镜头之间时最多允许加大转向次数，防止静态误检无限转
+
 
 def bearing(view):
     point = view.reward_marker or view.reward_edge
@@ -120,6 +123,8 @@ def walk_reward(task, native, sample, guard, measure_turn, search, clock, anchor
     previous = Scene()
     pending = None
     frame = holds = misses = outward = 0
+    behind_budget = 0
+    behind_boost = False
     steered = start-turn_rate.SETTLE
     correction = None
     # 还没走近时，标记消失 5 秒就停。已经走近之后，被挡住可以再等一会儿。
@@ -158,6 +163,7 @@ def walk_reward(task, native, sample, guard, measure_turn, search, clock, anchor
 
     def look(walking=False):
         nonlocal previous, anchor, last_seen, pending, frame, holds, misses, correction, outward
+        nonlocal behind_budget, behind_boost
         nonlocal linked, approached, trusted, seen_point, farther
         nonlocal anchor_loops, spots
         guard()
@@ -257,6 +263,8 @@ def walk_reward(task, native, sample, guard, measure_turn, search, clock, anchor
             if abs(wanted) <= turn_rate.FURTHEST and source.picture is not None and view.picture is not None:
                 actual = turn_rate.turned(source.picture, view.picture)
             learned = actual is not None and abs(actual) >= 2 and turn_rate.TURN.learn(units, actual)
+            prev_angle = bearing(source)
+            prev_error = abs(mw.wrap(prev_angle-walker.aim))
             error = abs(mw.wrap(angle-walker.aim))
             # 近处宝箱在身后时，图标会先沿上弧向外滑，再折回中间。
             # 只在背景证实转角、同侧图标确有位移时计进展，静止或抖动仍按原上限停。
@@ -264,9 +272,26 @@ def walk_reward(task, native, sample, guard, measure_turn, search, clock, anchor
             if learned and not walker.detour and jitter <= 6 and not old.reward_recovered and old.reward_distance is None:
                 shift = _upper_shift(source, view, actual)
             outward = outward+1 if shift > 0 else 0
-            misses = misses+1 if not shift and error >= abs(mw.wrap(bearing(source)-walker.aim))-2 else 0
+            improved = error < prev_error - 2
+            # 未命中上弧外移（例如不在上弧或带米数）时，若实测同向转动但画内同侧偏角增大/停滞，也加大转向甩过切点。
+            behind_orbit = (not shift and not walker.detour and not source.reward_edge and not view.reward_edge
+                            and actual is not None and actual*wanted > 0 and abs(actual) >= 3
+                            and angle*prev_angle > 0 and not improved and behind_budget < BEHIND_TURNS)
+            if shift:
+                misses = 0
+                note = ''
+            elif behind_orbit:
+                behind_budget += 1
+                behind_boost = True
+                misses = 0
+                note = '（判定宝箱在身后近处，加大转向）'
+            else:
+                misses = 0 if improved else misses + 1
+                if angle*prev_angle <= 0 or error < prev_error - 5 or view.reward_edge or walker.detour:
+                    behind_boost = False
+                note = ''
             measured = f'实转 {actual:+.1f} 度' if actual is not None else '转角未量出'
-            task.info_set('历练转向诊断', f'预计转 {wanted:+.1f} 度，{measured}，宝箱还偏 {angle:+.1f} 度')
+            task.info_set('历练转向诊断', f'预计转 {wanted:+.1f} 度，{measured}，宝箱还偏 {angle:+.1f} 度{note}')
             if misses >= 3:
                 return mw.stop('转向后宝箱仍未靠近正前方')
             remaining = mw.wrap(bearing(source)-wanted)
@@ -281,6 +306,13 @@ def walk_reward(task, native, sample, guard, measure_turn, search, clock, anchor
         still = view.picture is not None and stillness(view.picture)
         sight = mw.Sight(now, frame, angle, distance, still, rough, arrived=False)
         intent = walker.decide(sight, walking)
+        if intent.action == mw.WALK:
+            behind_boost = False
+        elif (behind_boost and intent.action == mw.TURN and not walking
+              and not walker.detour and not view.reward_edge and abs(angle) < BEHIND_BOOST):
+            boost = copysign(BEHIND_BOOST, angle)
+            intent = mw.Intent(mw.TURN, intent.reason,
+                               step=max(-20000, min(20000, turn_rate.TURN.units(boost))))
         if intent.action == mw.SIDE or walking and intent.action == mw.TURN:
             # 丢标不横移。行进中需要大转向时先松键，站稳再看。
             return wait()
