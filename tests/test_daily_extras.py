@@ -112,6 +112,17 @@ class ExtraTests(unittest.TestCase):
         self.assertEqual(self.report.overall_status, 'uncertain')
         self.assertTrue('没看清结果，本轮跳过' in self.rows()[HOTEL])
 
+    def test_hotel_defeat_or_abort_is_not_marked_completed(self):
+        for reason in extras.HOTEL_UNFINISHED:
+            with self.subTest(reason=reason):
+                self.setUp()
+                daily = self.daily(**{HOTEL: ending(Kind.FINISHED, reason)})
+                self.assertTrue(extras.run(daily, self.report, [HOTEL]))
+                hotel_result = next(m for m in self.report.modules if m.module_id == extras.IDS[HOTEL])
+                self.assertIs(hotel_result.status, ModuleStatus.FAILED)
+                self.assertEqual(self.leaves, [True, False])
+                self.assertEqual(self.report.overall_status, 'partial')
+
     def test_stops_when_the_world_is_not_reached(self):
         self.away = 2
         self.assertFalse(extras.run(self.daily(), self.report, [HOTEL, VINE, BOUNTY]))

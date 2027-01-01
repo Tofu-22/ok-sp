@@ -19,6 +19,7 @@ DESCRIPTIONS = {key: '按日常清单中的顺序运行，用它自己的设置�
 STATUS = {Kind.VERIFIED: ModuleStatus.COMPLETED, Kind.FINISHED: ModuleStatus.COMPLETED,
           Kind.PARTIAL: ModuleStatus.PARTIAL, Kind.NOT_RUN: ModuleStatus.SKIPPED_NO_WORK,
           Kind.SUBMITTED: ModuleStatus.UNCERTAIN, Kind.UNCLEAR: ModuleStatus.UNCERTAIN}
+HOTEL_UNFINISHED = ('旅馆战斗失败，未终止结算或重新挑战', '住宿中止，不视为通关，未退出或重新挑战')
 
 
 def chosen(config):
@@ -91,7 +92,12 @@ def run_one(daily, key, *, task=None):
     ended = task.outcome
     if ended is None:
         return result(key, ModuleStatus.FAILED, '没有得到结果'), False
-    status = ModuleStatus.UNCERTAIN if ended.pending else STATUS.get(ended.kind, ModuleStatus.FAILED)
+    if ended.pending:
+        status = ModuleStatus.UNCERTAIN
+    elif ended.kind is Kind.FINISHED and ended.reason in HOTEL_UNFINISHED:
+        status = ModuleStatus.FAILED
+    else:
+        status = STATUS.get(ended.kind, ModuleStatus.FAILED)
     onward = status is not ModuleStatus.UNCERTAIN and ended.kind not in (Kind.TAKEOVER, Kind.FOCUS)
     return result(key, status, redact(ended.reason, 80) if ended.quiet else ended.brief()), onward
 
