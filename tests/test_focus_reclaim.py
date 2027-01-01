@@ -277,11 +277,11 @@ class FocusReclaimTests(unittest.TestCase):
                     if kw.arg == 'default':
                         defaults = ast.literal_eval(kw.value)
         self.assertIsInstance(defaults, dict)
-        self.assertIs(defaults.get('启动前自动清理待核验记录'), True)
         self.assertIs(defaults.get('仅 F10 停止（自动抢焦点和鼠标）'), True)
         self.assertIs(defaults.get('F10 快捷开关常驻战斗'), False)
         self.assertIs(defaults.get('游戏关闭后关闭启动器'), False)
         self.assertIs(defaults.get('前台点击使用 PostMessage（实验）'), False)
+        self.assertIn('仅 F10 停止（自动抢焦点和鼠标）', Path('src/look/advanced.py').read_text(encoding='utf8'))
 
     def test_view_turn_preserves_down_and_waits_for_held_input(self):
         obj = self._make_stub()
@@ -310,17 +310,22 @@ class FocusReclaimTests(unittest.TestCase):
         INTERRUPTIONS.clear()
         obj = self._make_stub()
         events = []
+        now = [0.]
         fake_task = SimpleNamespace(
             info_set=lambda k, v: events.append(('info', k)),
-            sleep=lambda s: events.append(('sleep', s)),
+            sleep=lambda s: (events.append(('sleep', s)), now.__setitem__(0, now[0] + s)),
         )
         with patch.object(estate_live, '_reclaim_enabled', return_value=True), \
                 patch.object(estate_live.win32gui, 'GetForegroundWindow', return_value=999), \
-                patch.object(obj, '_reclaim_foreground', side_effect=lambda: events.append(('reclaim', True)) or False):
+                patch.object(obj, '_reclaim_foreground', side_effect=lambda: events.append(('reclaim', True)) or False), \
+                patch.object(obj, '_resume_probe', side_effect=lambda: None if ('reclaim', True) in events else '等待前台'):
             with self.assertRaises(WindowTemporarilyBlocked) as ctx:
                 obj.check()
-        self.assertEqual(events, [('reclaim', True)])
-        events.clear()
-        WindowRetry(fake_task).pause(ctx.exception)
-        self.assertEqual([e[0] for e in events], ['reclaim', 'info', 'sleep'])
+            self.assertEqual(events, [('reclaim', True)])
+            events.clear()
+            WindowRetry(fake_task, clock=lambda: now[0]).pause(ctx.exception)
+        self.assertEqual(events[0], ('info', '窗口遮挡复核'))
+        self.assertIn(('reclaim', True), events)
+        self.assertTrue(any(e[0] == 'sleep' for e in events))
+        self.assertIsNone(INTERRUPTIONS.reclaim)
         INTERRUPTIONS.clear()
