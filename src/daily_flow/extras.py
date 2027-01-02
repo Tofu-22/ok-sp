@@ -94,7 +94,7 @@ def run_one(daily, key, *, task=None):
         return result(key, ModuleStatus.FAILED, '没有得到结果'), False
     if ended.pending:
         status = ModuleStatus.UNCERTAIN
-    elif ended.kind is Kind.FINISHED and ended.reason in HOTEL_UNFINISHED:
+    elif ended.kind is Kind.FINISHED and ended.reason.endswith(HOTEL_UNFINISHED):  # 前面可能补了「未找到宝箱」
         status = ModuleStatus.FAILED
     else:
         status = STATUS.get(ended.kind, ModuleStatus.FAILED)
