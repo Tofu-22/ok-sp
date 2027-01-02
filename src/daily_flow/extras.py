@@ -59,6 +59,11 @@ def go_home(daily, leave=True):
             HomeRun(daily, native, lease, journal, leave).run()
 
 
+def hotel_unfinished(ended):
+    """旅馆战败或住宿中止。没有待领的奖励，可以点「退出」离开结算页。原因前面可能补了「未找到宝箱」。"""
+    return ended is not None and ended.kind is Kind.FINISHED and ended.reason.endswith(HOTEL_UNFINISHED)
+
+
 def result(key, status, note):
     return ModuleResult(IDS[key], status, key, EvidenceLevel.LIVE_PARTIAL, note=note)
 
@@ -94,7 +99,7 @@ def run_one(daily, key, *, task=None):
         return result(key, ModuleStatus.FAILED, '没有得到结果'), False
     if ended.pending:
         status = ModuleStatus.UNCERTAIN
-    elif ended.kind is Kind.FINISHED and ended.reason.endswith(HOTEL_UNFINISHED):  # 前面可能补了「未找到宝箱」
+    elif hotel_unfinished(ended):
         status = ModuleStatus.FAILED
     else:
         status = STATUS.get(ended.kind, ModuleStatus.FAILED)
@@ -208,7 +213,9 @@ def run(daily, report, keys, *, on_progress=None, active_locks=None, expired=Non
                         found.status, found.returned_home = ModuleStatus.PARTIAL, True
                         found.note += '；已安全返回，本轮不再重复。'
                         onward = True
-        quiet = found.status is ModuleStatus.COMPLETED
+        # 旅馆没打过只算这一项失败，退出结算页，后面的照常做。
+        quiet = (found.status is ModuleStatus.COMPLETED
+                 or onward and hotel_unfinished(getattr(task_of(daily, key), 'outcome', None)))
         daily_order.finish(daily)
         _notify('extra_done')
         if not onward or INTERRUPTIONS.hard_stop or INTERRUPTIONS.blocked:

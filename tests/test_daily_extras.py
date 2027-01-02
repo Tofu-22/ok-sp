@@ -120,8 +120,19 @@ class ExtraTests(unittest.TestCase):
                 self.assertTrue(extras.run(daily, self.report, [HOTEL]))
                 hotel_result = next(m for m in self.report.modules if m.module_id == extras.IDS[HOTEL])
                 self.assertIs(hotel_result.status, ModuleStatus.FAILED)
-                self.assertEqual(self.leaves, [True, False])
+                self.assertEqual(self.leaves, [True, True])
                 self.assertEqual(self.report.overall_status, 'partial')
+
+    def test_hotel_defeat_or_abort_does_not_stop_the_tasks_after_it(self):
+        for reason in extras.HOTEL_UNFINISHED:
+            with self.subTest(reason=reason):
+                self.setUp()
+                daily = self.daily(**{HOTEL: ending(Kind.FINISHED, '未找到宝箱，继续走门。' + reason), BOUNTY: ending(Kind.FINISHED, '做完了')})
+                self.assertTrue(extras.run(daily, self.report, [HOTEL, BOUNTY]))
+                status = {m.module_id: m.status for m in self.report.modules}
+                self.assertIs(status[extras.IDS[HOTEL]], ModuleStatus.FAILED)
+                self.assertIs(status[extras.IDS[BOUNTY]], ModuleStatus.COMPLETED)
+                self.assertEqual(self.leaves, [True, True, True])   # 离开结算页后才接着做
 
     @unittest.skipUnless(HAS_OK, '需要 OK 和 numpy')
     def test_hotel_defeat_with_extra_words_in_front_is_not_marked_completed(self):
